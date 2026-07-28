@@ -1,6 +1,6 @@
 {
     "name": "@krubenok/mcp-apps-elicitation-client",
-    "version": "0.1.0-preview.4",
+    "version": "0.1.0-preview.5",
     "description": "Experimental TypeScript client and host conventions for MCP Apps rendered form elicitations.",
     "license": "MIT",
     "author": "Kyle Rubenok",

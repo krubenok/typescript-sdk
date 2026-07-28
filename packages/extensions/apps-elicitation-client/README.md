@@ -14,7 +14,7 @@ Install from GitHub Packages:
 
 ```sh
 npm install @modelcontextprotocol/client@^2.0.0 \
-  @krubenok/mcp-apps-elicitation-client@0.1.0-preview.4
+  @krubenok/mcp-apps-elicitation-client@0.1.0-preview.5
 ```
 
 GitHub Packages requires an authentication token with `read:packages`, including for public npm
@@ -77,19 +77,22 @@ v1 MCP SDK peer into the TypeScript SDK 2.0 dependency graph.
 Call `preserveAppElicitationCapability(bridge)` immediately after `new AppBridge(...)` and before
 `bridge.connect(...)`. It replaces only the constructor-registered `ui/initialize` handler through
 the private `_baseReplaceRequestHandler` seam and delegates to the original private `_oninitialize`
-method with the bridge receiver. Its passthrough zod schema preserves
+method with the bridge receiver. Its nested-passthrough zod schema preserves
 `params.appCapabilities.elicitation` and unknown future fields in `appInfo`, `appCapabilities`,
-`params`, and the request. The replacement persists for the bridge lifetime. It throws `TypeError`
-if either structural seam is unavailable. Remove this helper when the minimum ext-apps version
-accepts and preserves the standardized elicitation capability itself.
+and `params`, while the outer `{ method, params }` object strips unknown JSON-RPC envelope fields
+identically to ext-apps 1.7.5. The replacement persists for the bridge lifetime. It throws
+`TypeError` if either structural seam is unavailable. Remove this helper when the minimum ext-apps
+version accepts and preserves the standardized elicitation capability itself.
 
 After `connect()` starts, use `onAppInitialized(bridge, callback)` for race-safe readiness. It first
 attaches the `initialized` listener, then checks the actual private `_initializedReceived` flag,
 invokes the callback at most once, and returns a cleanup function. `hasReceivedAppInitialized()`
-exposes the same flag for callers that only need a snapshot. Do not substitute
+returns `true` only when that flag is present and exactly `true`; if the private flag is unavailable,
+it returns `false` and `onAppInitialized()` remains event-only. Do not substitute
 `getAppCapabilities()`: ext-apps populates capabilities during `ui/initialize`, before
 `ui/notifications/initialized`, and resets `_initializedReceived` at the start of `connect()`.
-These helpers throw `TypeError` when the required 1.7.5 structural APIs or flag are unavailable.
+`onAppInitialized()` still throws `TypeError` when the required event subscription API is
+unavailable.
 
 `registerAppElicitationApp()` also scopes a compatibility workaround for
 `@modelcontextprotocol/ext-apps@1.7.5`, whose request-handler guard rejects `elicitation/create`

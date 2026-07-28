@@ -81,7 +81,7 @@ interface RequestSchemaLike {
 }
 
 class ExtApps175LikeBridge {
-    _initializedReceived: unknown = false;
+    _initializedReceived?: unknown = false;
     registeredInitializeHandler: ((request: unknown) => unknown) | undefined;
     registeredSchema: RequestSchemaLike | undefined;
     initializeReceiver: unknown;
@@ -406,7 +406,7 @@ describe('ext-apps 1.7.5 app registration compatibility', () => {
 });
 
 describe('ext-apps 1.7.5 host initialization compatibility', () => {
-    it('registers a passthrough ui/initialize schema and delegates to the original receiver', async () => {
+    it('strips unknown envelope fields, preserves nested future fields, and delegates to the original receiver', async () => {
         const bridge = new ExtApps175LikeBridge();
         preserveAppElicitationCapability(bridge);
         const request = {
@@ -415,7 +415,7 @@ describe('ext-apps 1.7.5 host initialization compatibility', () => {
                 protocolVersion: '2025-06-18',
                 appInfo: { name: 'elicitation-app', version: '1.0.0', futureInfo: 'preserved' },
                 appCapabilities: {
-                    elicitation: {},
+                    elicitation: { futureSetting: 'preserved' },
                     futureCapability: { enabled: true }
                 },
                 futureParam: ['preserved']
@@ -425,9 +425,13 @@ describe('ext-apps 1.7.5 host initialization compatibility', () => {
 
         const parsed = bridge.registeredSchema?.parse(request);
         const result = await bridge.registeredInitializeHandler?.(parsed);
+        const expected = {
+            method: request.method,
+            params: request.params
+        };
 
-        expect(parsed).toEqual(request);
-        expect(bridge.initializeRequest).toEqual(request);
+        expect(parsed).toEqual(expected);
+        expect(bridge.initializeRequest).toEqual(expected);
         expect(bridge.initializeReceiver).toBe(bridge);
         expect(result).toEqual({ negotiated: true });
         expect(() => bridge.registeredSchema?.parse({ ...request, method: 'ui/not-initialize' })).toThrow();
@@ -444,6 +448,22 @@ describe('ext-apps 1.7.5 host initialization compatibility', () => {
 });
 
 describe('ext-apps 1.7.5 initialization readiness compatibility', () => {
+    it('uses the initialized event when the private readiness flag is absent', () => {
+        const bridge = new ExtApps175LikeBridge();
+        delete bridge._initializedReceived;
+        const callback = vi.fn();
+
+        expect(hasReceivedAppInitialized(bridge)).toBe(false);
+        onAppInitialized(bridge, callback);
+        expect(callback).not.toHaveBeenCalled();
+
+        bridge.emitInitialized();
+        bridge.emitInitialized();
+
+        expect(callback).toHaveBeenCalledOnce();
+        expect(bridge.listeners.size).toBe(0);
+    });
+
     it('waits for a slow initialized event and invokes the callback once', () => {
         const bridge = new ExtApps175LikeBridge();
         const callback = vi.fn();
@@ -458,7 +478,18 @@ describe('ext-apps 1.7.5 initialization readiness compatibility', () => {
         expect(bridge.listeners.size).toBe(0);
     });
 
-    it('observes an already initialized fast bridge exactly once even if an event follows', () => {
+    it('observes an already initialized fast bridge', () => {
+        const bridge = new ExtApps175LikeBridge();
+        bridge._initializedReceived = true;
+        const callback = vi.fn();
+
+        onAppInitialized(bridge, callback);
+
+        expect(callback).toHaveBeenCalledOnce();
+        expect(bridge.removedListeners).toHaveLength(1);
+    });
+
+    it('invokes the callback exactly once when an event follows a fast true flag', () => {
         const bridge = new ExtApps175LikeBridge();
         bridge._initializedReceived = true;
         const callback = vi.fn();
@@ -467,7 +498,6 @@ describe('ext-apps 1.7.5 initialization readiness compatibility', () => {
         bridge.emitInitialized();
 
         expect(callback).toHaveBeenCalledOnce();
-        expect(bridge.removedListeners).toHaveLength(1);
     });
 
     it('returns cleanup that detaches before initialization', () => {
@@ -476,32 +506,24 @@ describe('ext-apps 1.7.5 initialization readiness compatibility', () => {
 
         const cleanup = onAppInitialized(bridge, callback);
         cleanup();
+        cleanup();
         bridge.emitInitialized();
 
         expect(callback).not.toHaveBeenCalled();
         expect(bridge.removedListeners).toHaveLength(1);
     });
 
-    it('reads only the actual readiness flag and fails on missing structural support', () => {
+    it('returns true only for the actual true readiness flag', () => {
         const bridge = new ExtApps175LikeBridge();
+        expect(hasReceivedAppInitialized(bridge)).toBe(false);
+        bridge._initializedReceived = 'true';
         expect(hasReceivedAppInitialized(bridge)).toBe(false);
         bridge._initializedReceived = true;
         expect(hasReceivedAppInitialized(bridge)).toBe(true);
+    });
 
-        expect(() => hasReceivedAppInitialized({})).toThrow('_initializedReceived');
+    it('fails clearly when event subscription support is unavailable', () => {
         expect(() => onAppInitialized({}, vi.fn())).toThrow('addEventListener()');
-
-        const removeEventListener = vi.fn();
-        expect(() =>
-            onAppInitialized(
-                {
-                    addEventListener: vi.fn(),
-                    removeEventListener
-                },
-                vi.fn()
-            )
-        ).toThrow('_initializedReceived');
-        expect(removeEventListener).toHaveBeenCalledOnce();
     });
 });
 

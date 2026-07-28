@@ -91,23 +91,25 @@ interface AppRequestHandlerContext {
 const APP_INITIALIZE_METHOD = 'ui/initialize';
 const ELICITATION_CREATE_METHOD = 'elicitation/create';
 
-const AppElicitationInitializeRequestSchema = z
-    .object({
-        method: z.literal(APP_INITIALIZE_METHOD),
-        params: z
-            .object({
-                appInfo: z
-                    .object({
-                        name: z.string(),
-                        version: z.string()
-                    })
-                    .passthrough(),
-                appCapabilities: z.object({}).passthrough(),
-                protocolVersion: z.string()
-            })
-            .passthrough()
-    })
-    .passthrough();
+const AppElicitationInitializeRequestSchema = z.object({
+    method: z.literal(APP_INITIALIZE_METHOD),
+    params: z
+        .object({
+            appInfo: z
+                .object({
+                    name: z.string(),
+                    version: z.string()
+                })
+                .passthrough(),
+            appCapabilities: z
+                .object({
+                    elicitation: z.object({}).passthrough().optional()
+                })
+                .passthrough(),
+            protocolVersion: z.string()
+        })
+        .passthrough()
+});
 
 type AppElicitationInitializeRequest = z.infer<typeof AppElicitationInitializeRequestSchema>;
 
@@ -215,8 +217,9 @@ export function withAppElicitationClientCapabilities(capabilities: ClientCapabil
 }
 
 /**
- * Replaces the ext-apps 1.7.5 `ui/initialize` schema with a passthrough schema
- * so experimental and future app capabilities reach its original handler.
+ * Replaces the ext-apps 1.7.5 `ui/initialize` schema so experimental and future
+ * nested app capabilities reach its original handler while retaining the
+ * original schema's JSON-RPC envelope stripping.
  *
  * Call this once after constructing an `AppBridge` and before `connect()`.
  * The replacement remains installed for the lifetime of that bridge.
@@ -238,21 +241,19 @@ export function preserveAppElicitationCapability(bridge: object): void {
 
 /**
  * Returns whether ext-apps has received `ui/notifications/initialized`.
+ * Returns false when the private readiness flag is absent or not exactly true.
  *
  * Check only after `connect()` starts because ext-apps resets this flag at the
  * beginning of each connection.
  */
 export function hasReceivedAppInitialized(bridge: object): boolean {
-    const initialized = (bridge as ExtApps175ReadyBridge)._initializedReceived;
-    if (typeof initialized !== 'boolean') {
-        throw new TypeError('MCP Apps bridge must provide the ext-apps 1.7.5 structural flag _initializedReceived');
-    }
-    return initialized;
+    return (bridge as ExtApps175ReadyBridge)._initializedReceived === true;
 }
 
 /**
  * Observes ext-apps initialization without losing a fast notification between
- * listener registration and the readiness check.
+ * listener registration and the readiness check. Bridges without the private
+ * readiness flag remain event-only.
  *
  * Call after `connect()` starts. The callback runs at most once. The returned
  * function detaches the listener when ext-apps exposes `removeEventListener()`.
@@ -284,12 +285,7 @@ export function onAppInitialized(bridge: object, callback: () => void): () => vo
     addEventListener.call(bridge, 'initialized', listener);
     attached = true;
     if (notified) detach();
-    try {
-        if (hasReceivedAppInitialized(bridge)) listener();
-    } catch (error) {
-        detach();
-        throw error;
-    }
+    if (hasReceivedAppInitialized(bridge)) listener();
     return detach;
 }
 
