@@ -34,10 +34,35 @@ jobs:
             - run: pnpm --filter @krubenok/mcp-apps-elicitation-server test
             - run: pnpm --filter @krubenok/mcp-apps-elicitation-client test
 
+            - name: Select packages matching the release tag
+              id: release
+              run: |
+                  if [[ "$GITHUB_REF_TYPE" != "tag" ]]; then
+                    echo "publish_server=true" >> "$GITHUB_OUTPUT"
+                    echo "publish_client=true" >> "$GITHUB_OUTPUT"
+                    exit 0
+                  fi
+
+                  release_version="${GITHUB_REF_NAME#apps-elicitation-v}"
+                  server_version="$(node -p "require('./packages/extensions/apps-elicitation-server/package.json').version")"
+                  client_version="$(node -p "require('./packages/extensions/apps-elicitation-client/package.json').version")"
+
+                  if [[ "$server_version" != "$release_version" && "$client_version" != "$release_version" ]]; then
+                    echo "::error::No experimental MCP Apps elicitation package matches release version $release_version"
+                    exit 1
+                  fi
+
+                  [[ "$server_version" == "$release_version" ]] && publish_server=true || publish_server=false
+                  [[ "$client_version" == "$release_version" ]] && publish_client=true || publish_client=false
+                  echo "publish_server=$publish_server" >> "$GITHUB_OUTPUT"
+                  echo "publish_client=$publish_client" >> "$GITHUB_OUTPUT"
+
             - run: pnpm --filter @krubenok/mcp-apps-elicitation-server publish --no-git-checks --access public
+              if: steps.release.outputs.publish_server == 'true'
               env:
                   NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
             - run: pnpm --filter @krubenok/mcp-apps-elicitation-client publish --no-git-checks --access public
+              if: steps.release.outputs.publish_client == 'true'
               env:
                   NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
