@@ -1,0 +1,43 @@
+name: Publish experimental MCP Apps elicitation packages
+
+on:
+    push:
+        tags:
+            - 'apps-elicitation-v*'
+    workflow_dispatch:
+
+permissions:
+    contents: read
+    packages: write
+
+jobs:
+    publish:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+
+            - uses: pnpm/action-setup@v4
+              with:
+                  version: 10.26.1
+
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: 22
+                  cache: pnpm
+                  registry-url: https://npm.pkg.github.com
+                  scope: '@krubenok'
+
+            - run: pnpm install --frozen-lockfile
+
+            - run: pnpm --filter @krubenok/mcp-apps-elicitation-server check
+            - run: pnpm --filter @krubenok/mcp-apps-elicitation-client check
+            - run: pnpm --filter @krubenok/mcp-apps-elicitation-server test
+            - run: pnpm --filter @krubenok/mcp-apps-elicitation-client test
+
+            - run: pnpm --filter @krubenok/mcp-apps-elicitation-server publish --no-git-checks --access public
+              env:
+                  NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+            - run: pnpm --filter @krubenok/mcp-apps-elicitation-client publish --no-git-checks --access public
+              env:
+                  NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

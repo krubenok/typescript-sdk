@@ -1,0 +1,19 @@
+{
+    "name": "@mcp-examples/apps-elicitation-interop",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "client:csharp": "tsx client.ts http://localhost:5100/mcp"
+    },
+    "dependencies": {
+        "@krubenok/mcp-apps-elicitation-client": "workspace:*",
+        "@modelcontextprotocol/client": "workspace:*"
+    },
+    "devDependencies": {
+        "tsx": "catalog:devTools"
+    },
+    "example": {
+        "era": "modern",
+        "//": "Run against the C# AppElicitationServer reference implementation on port 5100."
+    }
+}
