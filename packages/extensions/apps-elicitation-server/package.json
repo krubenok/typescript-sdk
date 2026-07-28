@@ -1,6 +1,6 @@
 {
     "name": "@krubenok/mcp-apps-elicitation-server",
-    "version": "0.1.0-preview.1",
+    "version": "0.1.0-preview.2",
     "description": "Experimental server conventions for MCP Apps rendered form elicitations.",
     "license": "MIT",
     "author": "Kyle Rubenok",

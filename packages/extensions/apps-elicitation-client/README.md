@@ -9,12 +9,16 @@ Install from GitHub Packages:
 ```ini
 # .npmrc
 @krubenok:registry=https://npm.pkg.github.com
+//npm.pkg.github.com/:_authToken=${GITHUB_TOKEN}
 ```
 
 ```sh
 npm install @modelcontextprotocol/client@^2.0.0 \
-  @krubenok/mcp-apps-elicitation-client@0.1.0-preview.1
+  @krubenok/mcp-apps-elicitation-client@0.1.0-preview.2
 ```
+
+GitHub Packages requires an authentication token with `read:packages`, including for public npm
+packages.
 
 The helper advertises the existing MCP Apps extension:
 

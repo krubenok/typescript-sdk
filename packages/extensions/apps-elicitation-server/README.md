@@ -9,12 +9,16 @@ Install from GitHub Packages:
 ```ini
 # .npmrc
 @krubenok:registry=https://npm.pkg.github.com
+//npm.pkg.github.com/:_authToken=${GITHUB_TOKEN}
 ```
 
 ```sh
 npm install @modelcontextprotocol/server@^2.0.0 \
-  @krubenok/mcp-apps-elicitation-server@0.1.0-preview.1
+  @krubenok/mcp-apps-elicitation-server@0.1.0-preview.2
 ```
+
+GitHub Packages requires an authentication token with `read:packages`, including for public npm
+packages.
 
 The package extends the existing `io.modelcontextprotocol/ui` capability. It does not introduce a
 second extension identifier. A complete core form schema is always retained, so clients without
