@@ -8,9 +8,13 @@ import type {
 } from '@modelcontextprotocol/client';
 import { fromJsonSchema } from '@modelcontextprotocol/client';
 import { ElicitRequestSchema, ElicitResultSchema } from '@modelcontextprotocol/core';
+import { z } from 'zod/v4';
 
 /** Existing MCP Apps extension identifier extended by SEP-3118. */
 export const MCP_APPS_EXTENSION_ID = 'io.modelcontextprotocol/ui';
+
+/** Temporary prototype extension identifier used by the public C# preview package. */
+export const MCP_APPS_ELICITATION_PROTOTYPE_EXTENSION_ID = 'io.modelcontextprotocol/ui-elicitation';
 
 /** Standard MCP Apps HTML resource MIME type. */
 export const MCP_APP_HTML_MIME_TYPE = 'text/html;profile=mcp-app';
@@ -84,10 +88,65 @@ interface AppRequestHandlerContext {
     mcpReq?: { signal: AbortSignal };
 }
 
+const APP_INITIALIZE_METHOD = 'ui/initialize';
 const ELICITATION_CREATE_METHOD = 'elicitation/create';
+
+const AppElicitationInitializeRequestSchema = z
+    .object({
+        method: z.literal(APP_INITIALIZE_METHOD),
+        params: z
+            .object({
+                appInfo: z
+                    .object({
+                        name: z.string(),
+                        version: z.string()
+                    })
+                    .passthrough(),
+                appCapabilities: z.object({}).passthrough(),
+                protocolVersion: z.string()
+            })
+            .passthrough()
+    })
+    .passthrough();
+
+type AppElicitationInitializeRequest = z.infer<typeof AppElicitationInitializeRequestSchema>;
+
+interface ExtApps175InitializeBridge {
+    _baseReplaceRequestHandler?: (
+        schema: typeof AppElicitationInitializeRequestSchema,
+        handler: (request: AppElicitationInitializeRequest, context: unknown) => unknown
+    ) => void;
+    _oninitialize?: (request: AppElicitationInitializeRequest) => unknown;
+}
+
+interface ExtApps175ReadyBridge {
+    _initializedReceived?: unknown;
+    addEventListener?: (event: 'initialized', handler: () => void) => void;
+    removeEventListener?: (event: 'initialized', handler: () => void) => void;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function mergeUniqueString(
+    current: unknown,
+    required: string,
+    normalize: (value: string) => string = value => value,
+    canonicalizeRequired = false
+): string[] {
+    const values = Array.isArray(current) ? current.filter((value): value is string => typeof value === 'string') : [];
+    const seen = new Set<string>();
+    const requiredKey = normalize(required);
+    const merged: string[] = [];
+    for (const value of values) {
+        const key = normalize(value);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        merged.push(canonicalizeRequired && key === requiredKey ? required : value);
+    }
+    if (!seen.has(requiredKey)) merged.push(required);
+    return merged;
 }
 
 function registerAppElicitationRequestHandler(registrar: AppRequestHandlerRegistrar, register: () => void): void {
@@ -133,20 +192,105 @@ function registerAppElicitationRequestHandler(registrar: AppRequestHandlerRegist
     }
 }
 
-/** Adds every client capability required by SEP-3118 while preserving unrelated settings. */
+/**
+ * Adds the SEP-3118 candidate capabilities plus the temporary public C# preview
+ * compatibility gate while preserving unrelated settings.
+ */
 export function withAppElicitationClientCapabilities(capabilities: ClientCapabilities = {}): ClientCapabilities {
     const elicitation = { ...capabilities.elicitation, form: capabilities.elicitation?.form ?? {} };
     const extensions = { ...capabilities.extensions };
-    const current = extensions[MCP_APPS_EXTENSION_ID];
-    const apps = isRecord(current) ? { ...current } : {};
-    const mimeTypes = Array.isArray(apps.mimeTypes) ? apps.mimeTypes.filter((value): value is string => typeof value === 'string') : [];
-    if (!mimeTypes.some(value => value.toLowerCase() === MCP_APP_HTML_MIME_TYPE)) {
-        mimeTypes.push(MCP_APP_HTML_MIME_TYPE);
-    }
-    apps.mimeTypes = mimeTypes;
+
+    const currentApps = extensions[MCP_APPS_EXTENSION_ID];
+    const apps = isRecord(currentApps) ? { ...currentApps } : {};
+    apps.mimeTypes = mergeUniqueString(apps.mimeTypes, MCP_APP_HTML_MIME_TYPE, value => value.toLowerCase(), true);
     apps.elicitation = isRecord(apps.elicitation) ? apps.elicitation : {};
     extensions[MCP_APPS_EXTENSION_ID] = apps as JSONObject;
+
+    const currentPrototype = extensions[MCP_APPS_ELICITATION_PROTOTYPE_EXTENSION_ID];
+    const prototype = isRecord(currentPrototype) ? { ...currentPrototype } : {};
+    prototype.requires = mergeUniqueString(prototype.requires, MCP_APPS_EXTENSION_ID);
+    extensions[MCP_APPS_ELICITATION_PROTOTYPE_EXTENSION_ID] = prototype as JSONObject;
+
     return { ...capabilities, elicitation, extensions };
+}
+
+/**
+ * Replaces the ext-apps 1.7.5 `ui/initialize` schema with a passthrough schema
+ * so experimental and future app capabilities reach its original handler.
+ *
+ * Call this once after constructing an `AppBridge` and before `connect()`.
+ * The replacement remains installed for the lifetime of that bridge.
+ */
+export function preserveAppElicitationCapability(bridge: object): void {
+    const candidate = bridge as ExtApps175InitializeBridge;
+    const replaceHandler = candidate._baseReplaceRequestHandler;
+    const initialize = candidate._oninitialize;
+    if (typeof replaceHandler !== 'function' || typeof initialize !== 'function') {
+        throw new TypeError(
+            'MCP Apps bridge must provide ext-apps 1.7.5 structural seams _baseReplaceRequestHandler() and _oninitialize()'
+        );
+    }
+
+    replaceHandler.call(bridge, AppElicitationInitializeRequestSchema, (request: AppElicitationInitializeRequest): unknown =>
+        initialize.call(bridge, request)
+    );
+}
+
+/**
+ * Returns whether ext-apps has received `ui/notifications/initialized`.
+ *
+ * Check only after `connect()` starts because ext-apps resets this flag at the
+ * beginning of each connection.
+ */
+export function hasReceivedAppInitialized(bridge: object): boolean {
+    const initialized = (bridge as ExtApps175ReadyBridge)._initializedReceived;
+    if (typeof initialized !== 'boolean') {
+        throw new TypeError('MCP Apps bridge must provide the ext-apps 1.7.5 structural flag _initializedReceived');
+    }
+    return initialized;
+}
+
+/**
+ * Observes ext-apps initialization without losing a fast notification between
+ * listener registration and the readiness check.
+ *
+ * Call after `connect()` starts. The callback runs at most once. The returned
+ * function detaches the listener when ext-apps exposes `removeEventListener()`.
+ */
+export function onAppInitialized(bridge: object, callback: () => void): () => void {
+    const candidate = bridge as ExtApps175ReadyBridge;
+    const addEventListener = candidate.addEventListener;
+    const removeEventListener = candidate.removeEventListener;
+    if (typeof addEventListener !== 'function') {
+        throw new TypeError('MCP Apps bridge must provide addEventListener() for the initialized event');
+    }
+
+    let attached = false;
+    let notified = false;
+    const detach = (): void => {
+        if (!attached) return;
+        attached = false;
+        if (typeof removeEventListener === 'function') {
+            removeEventListener.call(bridge, 'initialized', listener);
+        }
+    };
+    const listener = (): void => {
+        if (notified) return;
+        notified = true;
+        detach();
+        callback();
+    };
+
+    addEventListener.call(bridge, 'initialized', listener);
+    attached = true;
+    if (notified) detach();
+    try {
+        if (hasReceivedAppInitialized(bridge)) listener();
+    } catch (error) {
+        detach();
+        throw error;
+    }
+    return detach;
 }
 
 /** Reads a valid `ui://` resource binding from an app-rendered form elicitation. */

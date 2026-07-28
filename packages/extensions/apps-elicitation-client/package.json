@@ -1,6 +1,6 @@
 {
     "name": "@krubenok/mcp-apps-elicitation-client",
-    "version": "0.1.0-preview.3",
+    "version": "0.1.0-preview.4",
     "description": "Experimental TypeScript client and host conventions for MCP Apps rendered form elicitations.",
     "license": "MIT",
     "author": "Kyle Rubenok",
@@ -54,6 +54,9 @@
     "peerDependencies": {
         "@modelcontextprotocol/client": "^2.0.0",
         "@modelcontextprotocol/core": "^2.0.0"
+    },
+    "dependencies": {
+        "zod": "catalog:runtimeShared"
     },
     "devDependencies": {
         "@eslint/js": "catalog:devTools",

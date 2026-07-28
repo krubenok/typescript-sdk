@@ -34,7 +34,7 @@ function readManifest(relativeDir: string): PackageManifest {
 }
 
 /** dir (relative to packages/) → expected manifest shape */
-const PUBLIC_PACKAGES: Record<string, { name: string; exportKeys: string[]; bin?: Record<string, string> }> = {
+const PUBLIC_PACKAGES: Record<string, { name: string; exportKeys: string[]; files?: string[]; bin?: Record<string, string> }> = {
     client: {
         name: '@modelcontextprotocol/client',
         exportKeys: ['.', './stdio', './validators/ajv', './validators/cf-worker', './_shims']
@@ -62,6 +62,16 @@ const PUBLIC_PACKAGES: Record<string, { name: string; exportKeys: string[]; bin?
         name: '@modelcontextprotocol/codemod',
         exportKeys: ['.'],
         bin: { 'mcp-codemod': './dist/cli.mjs' }
+    },
+    'extensions/apps-elicitation-client': {
+        name: '@krubenok/mcp-apps-elicitation-client',
+        exportKeys: ['.'],
+        files: ['dist', 'README.md']
+    },
+    'extensions/apps-elicitation-server': {
+        name: '@krubenok/mcp-apps-elicitation-server',
+        exportKeys: ['.'],
+        files: ['dist', 'README.md']
     }
 };
 
@@ -108,8 +118,8 @@ describe('public package topology', () => {
                 }
             });
 
-            test('publishes only dist', () => {
-                expect(manifest.files).toEqual(['dist']);
+            test('published files are pinned', () => {
+                expect(manifest.files).toEqual(expected.files ?? ['dist']);
             });
 
             if (expected.bin) {

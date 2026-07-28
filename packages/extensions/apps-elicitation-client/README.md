@@ -14,13 +14,15 @@ Install from GitHub Packages:
 
 ```sh
 npm install @modelcontextprotocol/client@^2.0.0 \
-  @krubenok/mcp-apps-elicitation-client@0.1.0-preview.3
+  @krubenok/mcp-apps-elicitation-client@0.1.0-preview.4
 ```
 
 GitHub Packages requires an authentication token with `read:packages`, including for public npm
 packages.
 
-The helper advertises the existing MCP Apps extension:
+By default, `withAppElicitationClientCapabilities()` advertises both the SEP-3118 candidate shape and
+the temporary gate required by
+`Krubenok.ModelContextProtocol.Extensions.Apps.Elicitation@0.2.0-preview.1`:
 
 ```json
 {
@@ -29,10 +31,20 @@ The helper advertises the existing MCP Apps extension:
         "io.modelcontextprotocol/ui": {
             "mimeTypes": ["text/html;profile=mcp-app"],
             "elicitation": {}
+        },
+        "io.modelcontextprotocol/ui-elicitation": {
+            "requires": ["io.modelcontextprotocol/ui"]
         }
     }
 }
 ```
+
+The nested `io.modelcontextprotocol/ui.elicitation` setting is the canonical SEP-3118 candidate.
+`io.modelcontextprotocol/ui-elicitation` is an early prototype identifier emitted only for short-term
+cross-SDK compatibility and can be removed after SEP approval and migration of the public C# preview.
+Its `requires` array is a compatibility hint, not normative SEP dependency semantics. The helper
+preserves unrelated capabilities and extension settings, merges MIME and `requires` arrays without
+duplicates, and is idempotent.
 
 Register one handler before connecting the client:
 
@@ -58,8 +70,27 @@ The same handler receives legacy push-style requests and embedded MRTR requests.
 loading, app initialization, bridge negotiation, or app response validation fails, it invokes the
 native renderer with the unchanged complete schema.
 
-`adaptExtAppsBridge()` and `registerAppElicitationApp()` provide structural adapters for the current
-MCP Apps SDK without forcing its v1 MCP SDK peer into the TypeScript SDK 2.0 dependency graph.
+`adaptExtAppsBridge()` and the compatibility helpers below are structural adapters for
+`@modelcontextprotocol/ext-apps@1.7.5`; they do not add a runtime dependency on ext-apps or force its
+v1 MCP SDK peer into the TypeScript SDK 2.0 dependency graph.
+
+Call `preserveAppElicitationCapability(bridge)` immediately after `new AppBridge(...)` and before
+`bridge.connect(...)`. It replaces only the constructor-registered `ui/initialize` handler through
+the private `_baseReplaceRequestHandler` seam and delegates to the original private `_oninitialize`
+method with the bridge receiver. Its passthrough zod schema preserves
+`params.appCapabilities.elicitation` and unknown future fields in `appInfo`, `appCapabilities`,
+`params`, and the request. The replacement persists for the bridge lifetime. It throws `TypeError`
+if either structural seam is unavailable. Remove this helper when the minimum ext-apps version
+accepts and preserves the standardized elicitation capability itself.
+
+After `connect()` starts, use `onAppInitialized(bridge, callback)` for race-safe readiness. It first
+attaches the `initialized` listener, then checks the actual private `_initializedReceived` flag,
+invokes the callback at most once, and returns a cleanup function. `hasReceivedAppInitialized()`
+exposes the same flag for callers that only need a snapshot. Do not substitute
+`getAppCapabilities()`: ext-apps populates capabilities during `ui/initialize`, before
+`ui/notifications/initialized`, and resets `_initializedReceived` at the start of `connect()`.
+These helpers throw `TypeError` when the required 1.7.5 structural APIs or flag are unavailable.
+
 `registerAppElicitationApp()` also scopes a compatibility workaround for
 `@modelcontextprotocol/ext-apps@1.7.5`, whose request-handler guard rejects `elicitation/create`
 before registration. It bypasses only that method during registration, delegates every other

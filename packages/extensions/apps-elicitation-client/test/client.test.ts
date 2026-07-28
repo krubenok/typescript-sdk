@@ -4,8 +4,12 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { Client } from '@modelcontextprotocol/client';
 import {
+    hasReceivedAppInitialized,
     MCP_APP_HTML_MIME_TYPE,
+    MCP_APPS_ELICITATION_PROTOTYPE_EXTENSION_ID,
     MCP_APPS_EXTENSION_ID,
+    onAppInitialized,
+    preserveAppElicitationCapability,
     registerAppElicitationApp,
     registerAppElicitationClient,
     validateAppElicitationResult,
@@ -42,6 +46,11 @@ function makeClient(): Client {
     );
 }
 
+function withUnvalidatedCapabilities(capabilities: unknown): ReturnType<typeof withAppElicitationClientCapabilities> {
+    const helper = withAppElicitationClientCapabilities as (input: unknown) => ReturnType<typeof withAppElicitationClientCapabilities>;
+    return helper(capabilities);
+}
+
 class ExtApps175LikeRegistrar {
     readonly delegatedMethods: string[] = [];
     registeredHandler: unknown;
@@ -64,6 +73,46 @@ class ExtApps175LikeRegistrar {
         if (this.registrationError !== undefined) {
             throw this.registrationError;
         }
+    }
+}
+
+interface RequestSchemaLike {
+    parse(value: unknown): unknown;
+}
+
+class ExtApps175LikeBridge {
+    _initializedReceived: unknown = false;
+    registeredInitializeHandler: ((request: unknown) => unknown) | undefined;
+    registeredSchema: RequestSchemaLike | undefined;
+    initializeReceiver: unknown;
+    initializeRequest: unknown;
+    readonly listeners = new Set<() => void>();
+    readonly removedListeners: (() => void)[] = [];
+
+    _baseReplaceRequestHandler(schema: RequestSchemaLike, handler: (request: unknown) => unknown): void {
+        this.registeredSchema = schema;
+        this.registeredInitializeHandler = handler;
+    }
+
+    _oninitialize(request: unknown): { negotiated: true } {
+        this.initializeReceiver = this;
+        this.initializeRequest = request;
+        return { negotiated: true };
+    }
+
+    addEventListener(event: 'initialized', handler: () => void): void {
+        if (event === 'initialized') this.listeners.add(handler);
+    }
+
+    removeEventListener(event: 'initialized', handler: () => void): void {
+        if (event !== 'initialized') return;
+        this.removedListeners.push(handler);
+        this.listeners.delete(handler);
+    }
+
+    emitInitialized(): void {
+        this._initializedReceived = true;
+        for (const listener of [...this.listeners]) listener();
     }
 }
 
@@ -111,17 +160,102 @@ async function scriptedServer(elicitationRequest: ElicitRequest = REQUEST): Prom
 }
 
 describe('client capability conventions', () => {
-    it('merges form and MCP Apps elicitation capabilities', () => {
-        expect(withAppElicitationClientCapabilities({ roots: { listChanged: true } })).toEqual({
-            roots: { listChanged: true },
+    it('emits the exact canonical and prototype capabilities for a fresh client', () => {
+        expect(withAppElicitationClientCapabilities()).toEqual({
             elicitation: { form: {} },
             extensions: {
                 [MCP_APPS_EXTENSION_ID]: {
                     mimeTypes: [MCP_APP_HTML_MIME_TYPE],
                     elicitation: {}
+                },
+                [MCP_APPS_ELICITATION_PROTOTYPE_EXTENSION_ID]: {
+                    requires: [MCP_APPS_EXTENSION_ID]
                 }
             }
         });
+    });
+
+    it('preserves unrelated settings and merges arrays without duplicates', () => {
+        expect(
+            withAppElicitationClientCapabilities({
+                roots: { listChanged: true },
+                elicitation: { form: { custom: true }, url: {} },
+                extensions: {
+                    'example.other': { enabled: true },
+                    [MCP_APPS_EXTENSION_ID]: {
+                        customUiSetting: 'preserved',
+                        mimeTypes: ['application/example', MCP_APP_HTML_MIME_TYPE, 'application/example'],
+                        elicitation: { customElicitationSetting: true }
+                    },
+                    [MCP_APPS_ELICITATION_PROTOTYPE_EXTENSION_ID]: {
+                        customPrototypeSetting: 'preserved',
+                        requires: ['example.other', MCP_APPS_EXTENSION_ID, 'example.other']
+                    }
+                }
+            })
+        ).toEqual({
+            roots: { listChanged: true },
+            elicitation: { form: { custom: true }, url: {} },
+            extensions: {
+                'example.other': { enabled: true },
+                [MCP_APPS_EXTENSION_ID]: {
+                    customUiSetting: 'preserved',
+                    mimeTypes: ['application/example', MCP_APP_HTML_MIME_TYPE],
+                    elicitation: { customElicitationSetting: true }
+                },
+                [MCP_APPS_ELICITATION_PROTOTYPE_EXTENSION_ID]: {
+                    customPrototypeSetting: 'preserved',
+                    requires: ['example.other', MCP_APPS_EXTENSION_ID]
+                }
+            }
+        });
+    });
+
+    it('deduplicates the exact MCP Apps MIME type case-insensitively', () => {
+        const capabilities = withAppElicitationClientCapabilities({
+            extensions: {
+                [MCP_APPS_EXTENSION_ID]: {
+                    mimeTypes: ['TEXT/HTML;PROFILE=MCP-APP', MCP_APP_HTML_MIME_TYPE]
+                }
+            }
+        });
+
+        expect(capabilities.extensions?.[MCP_APPS_EXTENSION_ID]).toEqual({
+            mimeTypes: [MCP_APP_HTML_MIME_TYPE],
+            elicitation: {}
+        });
+    });
+
+    it('replaces malformed extension settings without disturbing other extensions', () => {
+        const capabilities = withUnvalidatedCapabilities({
+            extensions: {
+                'example.other': { value: 42 },
+                [MCP_APPS_EXTENSION_ID]: 'malformed',
+                [MCP_APPS_ELICITATION_PROTOTYPE_EXTENSION_ID]: ['malformed']
+            }
+        });
+
+        expect(capabilities.extensions).toEqual({
+            'example.other': { value: 42 },
+            [MCP_APPS_EXTENSION_ID]: {
+                mimeTypes: [MCP_APP_HTML_MIME_TYPE],
+                elicitation: {}
+            },
+            [MCP_APPS_ELICITATION_PROTOTYPE_EXTENSION_ID]: {
+                requires: [MCP_APPS_EXTENSION_ID]
+            }
+        });
+    });
+
+    it('is idempotent', () => {
+        const once = withAppElicitationClientCapabilities({
+            extensions: {
+                [MCP_APPS_EXTENSION_ID]: { mimeTypes: ['application/example'] },
+                [MCP_APPS_ELICITATION_PROTOTYPE_EXTENSION_ID]: { requires: ['example.other'] }
+            }
+        });
+
+        expect(withAppElicitationClientCapabilities(once)).toEqual(once);
     });
 });
 
@@ -268,6 +402,106 @@ describe('ext-apps 1.7.5 app registration compatibility', () => {
         expect(ownGuard).not.toHaveBeenCalled();
         expect(Object.getOwnPropertyDescriptor(app, 'assertRequestHandlerCapability')).toEqual(originalDescriptor);
         expect(app.assertRequestHandlerCapability).toBe(ownGuard);
+    });
+});
+
+describe('ext-apps 1.7.5 host initialization compatibility', () => {
+    it('registers a passthrough ui/initialize schema and delegates to the original receiver', async () => {
+        const bridge = new ExtApps175LikeBridge();
+        preserveAppElicitationCapability(bridge);
+        const request = {
+            method: 'ui/initialize',
+            params: {
+                protocolVersion: '2025-06-18',
+                appInfo: { name: 'elicitation-app', version: '1.0.0', futureInfo: 'preserved' },
+                appCapabilities: {
+                    elicitation: {},
+                    futureCapability: { enabled: true }
+                },
+                futureParam: ['preserved']
+            },
+            futureRequestField: { preserved: true }
+        };
+
+        const parsed = bridge.registeredSchema?.parse(request);
+        const result = await bridge.registeredInitializeHandler?.(parsed);
+
+        expect(parsed).toEqual(request);
+        expect(bridge.initializeRequest).toEqual(request);
+        expect(bridge.initializeReceiver).toBe(bridge);
+        expect(result).toEqual({ negotiated: true });
+        expect(() => bridge.registeredSchema?.parse({ ...request, method: 'ui/not-initialize' })).toThrow();
+    });
+
+    it('fails clearly when the private structural seam is unavailable', () => {
+        expect(() => preserveAppElicitationCapability({})).toThrow(TypeError);
+        expect(() =>
+            preserveAppElicitationCapability({
+                _baseReplaceRequestHandler: vi.fn()
+            })
+        ).toThrow('_baseReplaceRequestHandler() and _oninitialize()');
+    });
+});
+
+describe('ext-apps 1.7.5 initialization readiness compatibility', () => {
+    it('waits for a slow initialized event and invokes the callback once', () => {
+        const bridge = new ExtApps175LikeBridge();
+        const callback = vi.fn();
+
+        onAppInitialized(bridge, callback);
+        expect(callback).not.toHaveBeenCalled();
+
+        bridge.emitInitialized();
+        bridge.emitInitialized();
+
+        expect(callback).toHaveBeenCalledOnce();
+        expect(bridge.listeners.size).toBe(0);
+    });
+
+    it('observes an already initialized fast bridge exactly once even if an event follows', () => {
+        const bridge = new ExtApps175LikeBridge();
+        bridge._initializedReceived = true;
+        const callback = vi.fn();
+
+        onAppInitialized(bridge, callback);
+        bridge.emitInitialized();
+
+        expect(callback).toHaveBeenCalledOnce();
+        expect(bridge.removedListeners).toHaveLength(1);
+    });
+
+    it('returns cleanup that detaches before initialization', () => {
+        const bridge = new ExtApps175LikeBridge();
+        const callback = vi.fn();
+
+        const cleanup = onAppInitialized(bridge, callback);
+        cleanup();
+        bridge.emitInitialized();
+
+        expect(callback).not.toHaveBeenCalled();
+        expect(bridge.removedListeners).toHaveLength(1);
+    });
+
+    it('reads only the actual readiness flag and fails on missing structural support', () => {
+        const bridge = new ExtApps175LikeBridge();
+        expect(hasReceivedAppInitialized(bridge)).toBe(false);
+        bridge._initializedReceived = true;
+        expect(hasReceivedAppInitialized(bridge)).toBe(true);
+
+        expect(() => hasReceivedAppInitialized({})).toThrow('_initializedReceived');
+        expect(() => onAppInitialized({}, vi.fn())).toThrow('addEventListener()');
+
+        const removeEventListener = vi.fn();
+        expect(() =>
+            onAppInitialized(
+                {
+                    addEventListener: vi.fn(),
+                    removeEventListener
+                },
+                vi.fn()
+            )
+        ).toThrow('_initializedReceived');
+        expect(removeEventListener).toHaveBeenCalledOnce();
     });
 });
 

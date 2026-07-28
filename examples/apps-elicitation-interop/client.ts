@@ -8,12 +8,12 @@
  * sample app would submit. A graphical host can replace this seam with a real
  * MCP Apps bridge via adaptExtAppsBridge().
  */
-import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import {
     MCP_APP_HTML_MIME_TYPE,
     registerAppElicitationClient,
     withAppElicitationClientCapabilities
 } from '@krubenok/mcp-apps-elicitation-client';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 
 const endpoint = new URL(process.argv[2] ?? 'http://localhost:5100/mcp');
 const client = new Client(
@@ -43,7 +43,7 @@ registerAppElicitationClient(client, {
                     action: 'accept',
                     content: { confirmed: true, selectedManagerId: 'mgr-priya' }
                 }),
-                close: () => undefined
+                close: () => {}
             };
         }
     },
