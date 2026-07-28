@@ -14,7 +14,7 @@ Install from GitHub Packages:
 
 ```sh
 npm install @modelcontextprotocol/client@^2.0.0 \
-  @krubenok/mcp-apps-elicitation-client@0.1.0-preview.2
+  @krubenok/mcp-apps-elicitation-client@0.1.0-preview.3
 ```
 
 GitHub Packages requires an authentication token with `read:packages`, including for public npm
@@ -60,6 +60,11 @@ native renderer with the unchanged complete schema.
 
 `adaptExtAppsBridge()` and `registerAppElicitationApp()` provide structural adapters for the current
 MCP Apps SDK without forcing its v1 MCP SDK peer into the TypeScript SDK 2.0 dependency graph.
+`registerAppElicitationApp()` also scopes a compatibility workaround for
+`@modelcontextprotocol/ext-apps@1.7.5`, whose request-handler guard rejects `elicitation/create`
+before registration. It bypasses only that method during registration, delegates every other
+capability check, and immediately restores the original guard. This workaround can be removed when
+the minimum supported ext-apps version accepts `elicitation/create`.
 `AppElicitationHost.open()` may create a new bridge or select an existing one, but the returned
 session must be explicitly bound to the originating MCP client connection, elicitation request, and
 `resourceUri`.

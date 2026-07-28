@@ -76,6 +76,7 @@ interface AppRequestHandlerRegistrar {
         schema: typeof ElicitRequestSchema,
         handler: (request: ElicitRequest, context: AppRequestHandlerContext) => ElicitResult | Promise<ElicitResult>
     ): void;
+    assertRequestHandlerCapability?: (method: string) => void;
 }
 
 interface AppRequestHandlerContext {
@@ -83,8 +84,53 @@ interface AppRequestHandlerContext {
     mcpReq?: { signal: AbortSignal };
 }
 
+const ELICITATION_CREATE_METHOD = 'elicitation/create';
+
 function isRecord(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function registerAppElicitationRequestHandler(registrar: AppRequestHandlerRegistrar, register: () => void): void {
+    const guard = registrar.assertRequestHandlerCapability;
+    if (typeof guard !== 'function') {
+        register();
+        return;
+    }
+
+    const guardKey = 'assertRequestHandlerCapability';
+    const ownDescriptor = Object.getOwnPropertyDescriptor(registrar, guardKey);
+    if (
+        (ownDescriptor === undefined && !Object.isExtensible(registrar)) ||
+        (ownDescriptor?.configurable === false && (!('value' in ownDescriptor) || ownDescriptor.writable !== true))
+    ) {
+        register();
+        return;
+    }
+
+    const wrappedGuard = function (this: AppRequestHandlerRegistrar, method: string): void {
+        if (method === ELICITATION_CREATE_METHOD) return;
+        guard.call(this, method);
+    };
+    const wrappedDescriptor: PropertyDescriptor =
+        ownDescriptor?.configurable === false
+            ? { ...ownDescriptor, value: wrappedGuard }
+            : {
+                  configurable: true,
+                  enumerable: ownDescriptor?.enumerable ?? false,
+                  writable: true,
+                  value: wrappedGuard
+              };
+
+    Object.defineProperty(registrar, guardKey, wrappedDescriptor);
+    try {
+        register();
+    } finally {
+        if (ownDescriptor === undefined) {
+            delete registrar.assertRequestHandlerCapability;
+        } else {
+            Object.defineProperty(registrar, guardKey, ownDescriptor);
+        }
+    }
 }
 
 /** Adds every client capability required by SEP-3118 while preserving unrelated settings. */
@@ -186,17 +232,25 @@ export function registerAppElicitationClient(client: Client, options: AppElicita
  *
  * This deliberately accepts the structural registrar implemented by the MCP
  * Apps `App` class so the prototype does not bind to its current v1 SDK peer.
+ *
+ * `@modelcontextprotocol/ext-apps@1.7.5` rejects this method in its inherited
+ * registration guard. The guard is wrapped only for this synchronous
+ * registration and restored immediately afterward. Remove the compatibility
+ * wrapper once the minimum supported ext-apps release accepts
+ * `elicitation/create`.
  */
 export function registerAppElicitationApp(app: object, handler: AppElicitationAppHandler): void {
     const registrar = app as AppRequestHandlerRegistrar;
     if (typeof registrar.setRequestHandler !== 'function') {
         throw new TypeError('MCP App instance must provide setRequestHandler()');
     }
-    registrar.setRequestHandler(ElicitRequestSchema, async (request, context) => {
-        const signal = context.mcpReq?.signal ?? context.signal ?? new AbortController().signal;
-        const result = await handler(request, signal);
-        if (request.params.mode === 'url') return ElicitResultSchema.parse(result);
-        return validateAppElicitationResult(result, request.params.requestedSchema);
+    registerAppElicitationRequestHandler(registrar, () => {
+        registrar.setRequestHandler(ElicitRequestSchema, async (request, context) => {
+            const signal = context.mcpReq?.signal ?? context.signal ?? new AbortController().signal;
+            const result = await handler(request, signal);
+            if (request.params.mode === 'url') return ElicitResultSchema.parse(result);
+            return validateAppElicitationResult(result, request.params.requestedSchema);
+        });
     });
 }
 

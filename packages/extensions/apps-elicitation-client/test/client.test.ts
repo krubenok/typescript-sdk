@@ -6,6 +6,7 @@ import { Client } from '@modelcontextprotocol/client';
 import {
     MCP_APP_HTML_MIME_TYPE,
     MCP_APPS_EXTENSION_ID,
+    registerAppElicitationApp,
     registerAppElicitationClient,
     validateAppElicitationResult,
     withAppElicitationClientCapabilities,
@@ -39,6 +40,31 @@ function makeClient(): Client {
             capabilities: withAppElicitationClientCapabilities()
         }
     );
+}
+
+class ExtApps175LikeRegistrar {
+    readonly delegatedMethods: string[] = [];
+    registeredHandler: unknown;
+    probeMethod: string | undefined;
+    registrationError: Error | undefined;
+
+    assertRequestHandlerCapability(method: string): void {
+        this.delegatedMethods.push(method);
+        if (method !== 'ping') {
+            throw new Error(`No handler for method ${method} registered`);
+        }
+    }
+
+    setRequestHandler(_schema: unknown, handler: unknown): void {
+        this.assertRequestHandlerCapability('elicitation/create');
+        this.registeredHandler = handler;
+        if (this.probeMethod !== undefined) {
+            this.assertRequestHandlerCapability(this.probeMethod);
+        }
+        if (this.registrationError !== undefined) {
+            throw this.registrationError;
+        }
+    }
 }
 
 async function scriptedServer(elicitationRequest: ElicitRequest = REQUEST): Promise<{
@@ -195,6 +221,53 @@ describe('app-rendered elicitation handler', () => {
         expect(renderNative).toHaveBeenCalledOnce();
         expect(close).toHaveBeenCalledOnce();
         await client.close();
+    });
+});
+
+describe('ext-apps 1.7.5 app registration compatibility', () => {
+    it('registers elicitation/create and restores an inherited guard', () => {
+        const app = new ExtApps175LikeRegistrar();
+        const prototypeGuard = ExtApps175LikeRegistrar.prototype.assertRequestHandlerCapability;
+
+        registerAppElicitationApp(app, async () => ({ action: 'decline' }));
+
+        expect(app.registeredHandler).toBeTypeOf('function');
+        expect(app.delegatedMethods).toEqual([]);
+        expect(Object.hasOwn(app, 'assertRequestHandlerCapability')).toBe(false);
+        expect(app.assertRequestHandlerCapability).toBe(prototypeGuard);
+        expect(() => app.assertRequestHandlerCapability('elicitation/create')).toThrow(
+            'No handler for method elicitation/create registered'
+        );
+    });
+
+    it('continues to delegate unrelated methods while registration is scoped', () => {
+        const app = new ExtApps175LikeRegistrar();
+        app.probeMethod = 'tools/list';
+
+        expect(() => registerAppElicitationApp(app, async () => ({ action: 'decline' }))).toThrow(
+            'No handler for method tools/list registered'
+        );
+        expect(app.delegatedMethods).toEqual(['tools/list']);
+        expect(Object.hasOwn(app, 'assertRequestHandlerCapability')).toBe(false);
+    });
+
+    it('restores an own guard descriptor when registration throws', () => {
+        const app = new ExtApps175LikeRegistrar();
+        const ownGuard = vi.fn<(method: string) => void>();
+        Object.defineProperty(app, 'assertRequestHandlerCapability', {
+            configurable: true,
+            enumerable: true,
+            writable: false,
+            value: ownGuard
+        });
+        app.registrationError = new Error('registration failed');
+        const originalDescriptor = Object.getOwnPropertyDescriptor(app, 'assertRequestHandlerCapability');
+
+        expect(() => registerAppElicitationApp(app, async () => ({ action: 'decline' }))).toThrow('registration failed');
+
+        expect(ownGuard).not.toHaveBeenCalled();
+        expect(Object.getOwnPropertyDescriptor(app, 'assertRequestHandlerCapability')).toEqual(originalDescriptor);
+        expect(app.assertRequestHandlerCapability).toBe(ownGuard);
     });
 });
 
