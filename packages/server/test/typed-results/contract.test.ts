@@ -1,0 +1,66 @@
+import { expect, it } from 'vitest';
+import { z } from 'zod/v4';
+
+import { readResult, ToolError } from './contract';
+import { handle } from './server';
+
+async function rpc(method: string, params: Record<string, unknown> = {}) {
+    const response = await handle(
+        new Request('http://localhost/mcp', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })
+        })
+    );
+    return z.object({ result: z.unknown(), error: z.object({ code: z.number() }).optional() }).parse(await response.json());
+}
+
+it('discovers and consumes terminal results over the SDK HTTP transport', async () => {
+    const listing = await rpc('tools/list');
+    const tools = z
+        .object({ tools: z.array(z.object({ name: z.string(), outputSchema: z.record(z.string(), z.unknown()) })) })
+        .parse(listing.result).tools;
+    for (const [index, expected] of [0, null, []].entries()) {
+        const { name, outputSchema } = tools[index]!;
+        const { result } = await rpc('tools/call', { name });
+        expect(readResult(outputSchema, result).result).toEqual(expected);
+    }
+    const { result } = await rpc('tools/call', { name: 'typed_lookup', arguments: { fail: true } });
+    expect(() => readResult(tools[0]!.outputSchema, result)).toThrow(ToolError);
+    const unknown = await rpc('tools/call', { name: 'absent' });
+    expect(unknown.error?.code).toBe(-32_602);
+});
+
+it('preserves false, returns the runtime schema and excludes UI metadata', () => {
+    expect(
+        readResult({}, { result: false, resultSchema: { type: 'boolean' }, _meta: { 'io.modelcontextprotocol/ui': { secret: true } } })
+    ).toEqual({ result: false, resultSchema: { type: 'boolean' } });
+});
+it.each([
+    [{ type: 'null' }, { result: 1, resultSchema: {} }],
+    [{}, { result: 1, resultSchema: { type: 'null' } }],
+    [{}, { result: null }],
+    [{}, { resultSchema: {} }],
+    [{}, { result: null, resultSchema: {}, content: [] }],
+    [{}, { result: null, resultSchema: {}, structuredContent: null }],
+    [{}, { result: 1, resultSchema: { type: 'string' }, isError: true }],
+    [{}, { result: 'failed', resultSchema: {}, isError: true }],
+    [{}, { result: 1, resultSchema: { $ref: '#' } }],
+    [{}, { result: 1, resultSchema: { $ref: 'https://example.invalid/schema' } }],
+    [{}, { result: 1, resultSchema: { $ref: 'urn:example:lookup#/$defs/count' } }],
+    [{}, { result: 1, resultSchema: { $id: 'urn:mcp:image' } }]
+])('rejects invalid response %#', (output, response) => {
+    expect(() => readResult(output, response)).toThrow();
+});
+it('validates mixed media and rejects malformed nested media', () => {
+    const resultSchema = { type: 'array', items: { $ref: 'urn:mcp:content-block' } };
+    const result = [
+        'text',
+        { type: 'audio', mimeType: 'audio/wav', data: 'YQ==' },
+        { type: 'image', mimeType: 'image/png', data: 'YQ==' },
+        { type: 'resource_link', uri: 'file:///a', name: 'a' },
+        { type: 'resource', resource: { uri: 'file:///b', text: 'b' } }
+    ];
+    expect(readResult({}, { result, resultSchema }).result).toEqual(result);
+    expect(() => readResult({}, { result: [{ type: 'image' }], resultSchema })).toThrow();
+});
