@@ -1,20 +1,25 @@
 import { createServer } from 'node:http';
 
 import { WebStandardStreamableHTTPServerTransport } from '../../src/server/streamableHttp';
-import { call, tools } from './contract';
+import { call, revision, tools } from './contract';
 
 // Isolate the proposed wire shape from the released tools/call codecs.
 export async function handle(request: Request): Promise<Response> {
     const transport = new WebStandardStreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
         enableJsonResponse: true,
-        supportedProtocolVersions: ['2026-07-28']
+        supportedProtocolVersions: [revision]
     });
     transport.onmessage = message => {
         if (!('method' in message && 'id' in message)) return;
         const { id, method, params } = message;
         const sendError = (code: number, detail: string) => transport.send({ jsonrpc: '2.0', id, error: { code, message: detail } });
         try {
+            if (
+                request.headers.get('MCP-Protocol-Version') !== revision ||
+                params?._meta?.['io.modelcontextprotocol/protocolVersion'] !== revision
+            )
+                return void sendError(-32_602, 'Expected the negotiated draft version');
             if (method === 'tools/call' && !tools.some(tool => tool.name === params?.name)) return void sendError(-32_602, 'Unknown tool');
             const result =
                 method === 'tools/list'
@@ -22,7 +27,7 @@ export async function handle(request: Request): Promise<Response> {
                     : method === 'tools/call'
                       ? call(String(params?.name), params?.arguments ?? {})
                       : method === 'server/discover'
-                        ? { resultType: 'complete', supportedVersions: ['2026-07-28'], capabilities: { tools: {} } }
+                        ? { resultType: 'complete', supportedVersions: [revision], capabilities: { tools: {} } }
                         : undefined;
             if (!result) return void sendError(-32_601, 'Unknown method');
             void transport.send({ jsonrpc: '2.0', id, result });

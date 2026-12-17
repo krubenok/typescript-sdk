@@ -1,15 +1,25 @@
 import { expect, it } from 'vitest';
 import { z } from 'zod/v4';
 
-import { readResult, ToolError } from './contract';
+import { callRaw, callValue } from './client';
+import { discoveryTool, readResult, samplingRequest, ToolError } from './contract';
 import { handle } from './server';
 
 async function rpc(method: string, params: Record<string, unknown> = {}) {
     const response = await handle(
         new Request('http://localhost/mcp', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
-            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })
+            headers: {
+                'MCP-Protocol-Version': '2026-07-28',
+                'Content-Type': 'application/json',
+                Accept: 'application/json, text/event-stream'
+            },
+            body: JSON.stringify({
+                jsonrpc: '2.0',
+                id: 1,
+                method,
+                params: { _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' }, ...params }
+            })
         })
     );
     return z.object({ result: z.unknown(), error: z.object({ code: z.number() }).optional() }).parse(await response.json());
@@ -63,4 +73,54 @@ it('validates mixed media and rejects malformed nested media', () => {
     ];
     expect(readResult({}, { result, resultSchema }).result).toEqual(result);
     expect(() => readResult({}, { result: [{ type: 'image' }], resultSchema })).toThrow();
+});
+
+it('requires a discovery schema and keeps it optional for sampling', () => {
+    const tool = { name: 'sample', inputSchema: { type: 'object' } };
+    expect(discoveryTool.safeParse(tool).success).toBe(false);
+    expect(discoveryTool.safeParse({ ...tool, outputSchema: false }).success).toBe(false);
+    expect(samplingRequest.safeParse({ tools: [tool], messages: [], maxTokens: 1 }).success).toBe(true);
+});
+it('requires the draft version even for a dynamic result', async () => {
+    const reply = await rpc('tools/call', { name: 'typed_query', _meta: { 'io.modelcontextprotocol/protocolVersion': '2025-11-25' } });
+    expect(reply.error?.code).toBe(-32_602);
+});
+it('pins a paginated discovery snapshot through input rounds and refreshes on the next call', async () => {
+    const tool = { name: 'lookup', inputSchema: { type: 'object' }, outputSchema: { $id: 'urn:example:test', type: 'integer' } };
+    const request = async (method: string, params: Record<string, unknown>) => {
+        if (method === 'tools/list') return params.cursor ? { tools: [tool] } : { tools: [], nextCursor: 'page2' };
+        if (!params.requestState) {
+            tool.outputSchema.type = 'string';
+            return { resultType: 'input_required', requestState: 'next' };
+        }
+        return { result: 0, resultSchema: { $ref: 'urn:example:test' } };
+    };
+    expect(await callRaw(request, 'lookup', {}, async () => ({}))).toMatchObject({ result: 0 });
+    await expect(callRaw(request, 'lookup', {}, async () => ({}))).rejects.toThrow();
+});
+it('does not retry side effects on invalid results', async () => {
+    let calls = 0;
+    await expect(
+        callValue(async method => {
+            if (method === 'tools/list')
+                return { tools: [{ name: 'notify', inputSchema: { type: 'object' }, outputSchema: { type: 'null' } }] };
+            calls++;
+            return { result: 1, resultSchema: {} };
+        }, 'notify')
+    ).rejects.toThrow();
+    expect(calls).toBe(1);
+});
+it('isolates offline definitions, rejects relative cross-document references and allows inline repeats', () => {
+    const output = { $id: 'urn:example:rows', type: 'array', items: false };
+    expect(readResult(output, { result: [], resultSchema: { ...output } }).result).toEqual([]);
+    expect(() => readResult(output, { result: [], resultSchema: { $id: output.$id, type: 'array' } })).toThrow();
+    expect(() => readResult({ $id: 'relative', type: 'integer' }, { result: 0, resultSchema: { $ref: 'relative' } })).toThrow();
+    expect(() => readResult({}, { result: [], resultSchema: { $ref: output.$id } })).toThrow();
+});
+it('validates built-in identifiers in arguments as well as results', async () => {
+    const image = { type: 'image', mimeType: 'image/png', data: 'YQ==' };
+    const ok = await rpc('tools/call', { name: 'typed_media', arguments: { image } });
+    expect(ok.result).toMatchObject({ result: image });
+    const bad = await rpc('tools/call', { name: 'typed_media', arguments: { image: { type: 'image' } } });
+    expect(bad.result).toMatchObject({ isError: true });
 });

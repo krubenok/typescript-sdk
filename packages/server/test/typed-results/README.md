@@ -17,10 +17,12 @@ In the [matching conformance checkout](https://github.com/krubenok/conformance/t
 npm ci
 npm run build
 node dist/index.js server --url http://127.0.0.1:4317/mcp --scenario typed-results --spec-version draft
+sdk=../typescript-sdk
+node dist/index.js client --command "$sdk/node_modules/.bin/tsx --tsconfig $sdk/packages/server/tsconfig.json $sdk/packages/server/test/typed-results/probe.ts" --scenario typed-results-client --spec-version draft
 ```
 
-The six scenario checks and the wire check should pass. The lookup returns zero through an offline reference to a union branch in the listing. Calling it with `{ "fail": true }` instead produces a string error. The notification returns explicit null. The dynamic query returns an empty array with a concrete integer item schema.
+Set `sdk` to your SDK checkout if the repositories are in different directories. The server scenario exercises a union branch reference, an explicit null, an empty query with integer ID columns, an image echo and both error channels. The client scenario observes discovery, checks both schemas independently, attempts registry shadowing and counts calls to detect retries.
 
-For a consumer, retain the listed tool for the duration of a call. Pass its output schema and the inner JSON-RPC result to `readResult`. Use the returned `.result` as the program value or inspect `.resultSchema` when the data is ambiguous. ToolError represents an execution failure. JSON-RPC errors stay outside this adapter. See contract.test.ts for a complete round trip.
+Use `callValue` for native program values or `callRaw` for the runtime schema as well. Each invocation fetches a fresh definition, pins a private copy across input rounds and discards it on completion. There is no shared cache or generated stub. A string execution failure raises `ToolError`. A protocol failure remains a transport error. The prototype checks the draft version on the request and keeps the released codecs and deprecated sampling shape unchanged. Tasks and sampling replay are excluded.
 
-The built-in registry models required media and resource fields. Production integration still needs generated revision-specific definitions, schema compilation limits, SDK version dispatch, and host decisions about media rendering and replay. This fixture accepts trusted local test traffic only.
+The offline registry derives its five definitions from SDK content schemas. JSON size, depth, page and continuation limits bound prototype workloads. Run only against trusted test peers. Production integration still needs a designated revision, hardened schema compilation and regular expression limits, and host-specific media handling.
