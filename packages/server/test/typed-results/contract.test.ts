@@ -124,3 +124,25 @@ it('validates built-in identifiers in arguments as well as results', async () =>
     const bad = await rpc('tools/call', { name: 'typed_media', arguments: { image: { type: 'image' } } });
     expect(bad.result).toMatchObject({ isError: true });
 });
+
+it('rejects audience annotations on envelopes and nested MCP blocks only', () => {
+    const annotations = { audience: ['user'] };
+    expect(() => readResult({}, { result: null, resultSchema: {}, annotations })).toThrow();
+    const resultSchema = { type: 'array', items: { $ref: 'urn:mcp:content-block' } };
+    for (const block of [
+        { type: 'text', text: 'hello' },
+        { type: 'resource_link', uri: 'file:///a', name: 'a' },
+        { type: 'resource', resource: { uri: 'file:///a', text: 'a' } },
+        { type: 'audio', data: 'YQ==', mimeType: 'audio/wav' },
+        { type: 'image', data: 'YQ==', mimeType: 'image/png' }
+    ]) {
+        expect(() => readResult({}, { resultSchema, result: [{ ...block, annotations }] })).toThrow();
+    }
+    expect(readResult({}, { resultSchema: {}, result: { annotations } }).result).toEqual({ annotations });
+});
+
+it('removes audience when echoing an image and preserves priority', async () => {
+    const image = { type: 'image', mimeType: 'image/png', data: 'YQ==', annotations: { audience: ['user'], priority: 0.5 } };
+    const reply = await rpc('tools/call', { name: 'typed_media', arguments: { image } });
+    expect(reply.result).toHaveProperty('result.annotations', { priority: 0.5 });
+});

@@ -21,6 +21,7 @@ export type SamplingTool = z.infer<typeof samplingTool>;
 export const samplingRequest = CreateMessageRequestParamsSchema.extend({ tools: z.array(samplingTool).optional() });
 export const envelope = z
     .looseObject({
+        annotations: z.looseObject({ audience: z.never().optional() }).optional(),
         result: z.json(),
         resultSchema: schema,
         resultType: z.literal('complete').optional(),
@@ -40,9 +41,12 @@ const builtins = {
     'resource-link': ResourceLinkSchema,
     'embedded-resource': EmbeddedResourceSchema
 };
-const content = (type: z.ZodType) => z.toJSONSchema(type, { unrepresentable: 'any', io: 'input' });
 
-function registry(): Ajv2020 {
+function registry(context: 'input' | 'result' = 'result'): Ajv2020 {
+    const content = (type: z.ZodType) => {
+        const base = z.toJSONSchema(type, { unrepresentable: 'any', io: 'input' });
+        return context === 'input' ? base : { allOf: [base, { properties: { annotations: { properties: { audience: false } } } }] };
+    };
     const ajv = new Ajv2020({ strict: false, addUsedSchema: false, ownProperties: true, validateFormats: false });
     for (const [key, type] of Object.entries(builtins)) ajv.addSchema(content(type), 'urn:mcp:' + key);
     ajv.addSchema(
@@ -126,14 +130,14 @@ export function call(name: string, args: unknown): z.infer<typeof envelope> {
     const tool = tools.find(t => t.name === name);
     if (!tool) throw new RangeError('Unknown tool');
     if (
-        !registry().validate(tool.inputSchema, args) ||
+        !registry('input').validate(tool.inputSchema, args) ||
         (name === 'typed_lookup' && z.object({ fail: z.literal(true) }).safeParse(args).success)
     ) {
         return { resultType: 'complete', isError: true, result: 'Tool arguments rejected', resultSchema: string };
     }
     const value =
         name === 'typed_media'
-            ? { result: z.object({ image: z.json() }).parse(args).image, resultSchema: tool.outputSchema }
+            ? { result: echoImage(args), resultSchema: tool.outputSchema }
             : name === 'typed_notify'
               ? { result: null, resultSchema: tool.outputSchema }
               : name === 'typed_query'
@@ -143,4 +147,10 @@ export function call(name: string, args: unknown): z.infer<typeof envelope> {
                   }
                 : { result: 0, resultSchema: { $ref: 'urn:example:lookup#/$defs/count' } };
     return { resultType: 'complete', ...readResult(tool.outputSchema, value) };
+}
+
+function echoImage(args: unknown) {
+    const { image } = z.object({ image: ImageContentSchema }).parse(args);
+    delete image.annotations?.audience;
+    return image;
 }
