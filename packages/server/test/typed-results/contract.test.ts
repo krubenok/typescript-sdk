@@ -1,9 +1,9 @@
 import { expect, it } from 'vitest';
 import { z } from 'zod/v4';
 
-import { callRaw, callValue } from './client';
-import { discoveryTool, readResult, samplingRequest, ToolError } from './contract';
-import { handle } from './server';
+import { callRaw, callValue, httpClient } from './client';
+import { discoveryTool, readJsonResponse, readResult, ResourceLimitError, samplingRequest, ToolError } from './contract';
+import { handle, serve } from './server';
 
 async function rpc(method: string, params: Record<string, unknown> = {}) {
     const response = await handle(
@@ -147,18 +147,73 @@ it('removes audience when echoing an image and preserves priority', async () => 
     expect(reply.result).toHaveProperty('result.annotations', { priority: 0.5 });
 });
 
-it('bounds result data separately from schemas without resetting depth or text limits', () => {
+it('keeps result policy independent of schema limits and validates the full value', async () => {
     const resultSchema = { type: 'array', items: { type: 'integer' } };
-    const result = Array(12_000).fill(1);
-    expect(readResult(resultSchema, { result, resultSchema }).result).toEqual(result);
-    expect(() => readResult({}, { result: Array(32_768).fill(1), resultSchema: {} })).toThrow('too complex');
-    const oversized = { result: Array(10_000).fill(1) };
-    expect(() => readResult(oversized, { result, resultSchema })).toThrow('too complex');
-    expect(() => readResult({}, { result, resultSchema: oversized })).toThrow('too complex');
-    expect(() => readResult({}, { result: 'x'.repeat(3_000_000), resultSchema: {}, _meta: { note: 'x'.repeat(1_000_000) } })).toThrow(
-        'too large'
-    );
-    const nested = Array.from({ length: 65 }).reduce<unknown>(v => ({ result: v }), 0);
-    expect(() => readResult({}, { result: nested, resultSchema: {} })).toThrow('too complex');
+    const result = Array.from({ length: 40_000 }).fill(1);
+    result[39_999] = 42;
+    const wire = { result, resultSchema };
+    const request = async (method: string) =>
+        method === 'tools/list' ? { tools: [{ name: 'sheet', inputSchema: { type: 'object' }, outputSchema: resultSchema }] } : wire;
+    expect(await callValue(request, 'sheet', {}, { maxResultNodes: 40_001 })).toEqual(result);
+    await expect(callValue(request, 'sheet', {}, { maxResultNodes: 40_000 })).rejects.toBeInstanceOf(ResourceLimitError);
     expect(() => readResult(resultSchema, { result: [...result, 'wrong'], resultSchema })).toThrow('Invalid tool value');
+    const oversized = { result: Array.from({ length: 10_000 }).fill(1) };
+    expect(() => readResult(oversized, wire)).toThrow(ResourceLimitError);
+    expect(() => readResult({}, { result, resultSchema: oversized })).toThrow(ResourceLimitError);
+    expect(readResult({}, { result, resultSchema: oversized }, { maxSchemaNodes: 11_000 }).result).toEqual(result);
+});
+
+it('keeps depth across the result boundary and counts string keys separately from metadata', () => {
+    const wire = { result: { result: 'ok' }, resultSchema: {}, _meta: { note: 'x' } };
+    expect(() => readResult({}, wire, { maxDepth: 1 })).toThrow(ResourceLimitError);
+    expect(() => readResult({}, wire, { maxResultChars: 7 })).toThrow(ResourceLimitError);
+    expect(() => readResult({}, wire, { maxSchemaChars: 12 })).toThrow(ResourceLimitError);
+    expect(readResult({}, wire, { maxResultChars: 8, maxDepth: 2 }).result).toEqual(wire.result);
+    expect(() => readResult({}, wire, { maxDepth: Number.NaN })).toThrow(RangeError);
+    let nested: unknown = 0;
+    for (let i = 0; i < 65; i++) nested = { result: nested };
+    expect(() => readResult({}, { result: nested, resultSchema: {} })).toThrow(ResourceLimitError);
+});
+
+it('counts streamed UTF-8 bytes before parsing and cancels oversized bodies', async () => {
+    const bytes = new TextEncoder().encode('"🍎"');
+    let cancelled = false;
+    function response() {
+        return new Response(
+            new ReadableStream({
+                start(controller) {
+                    controller.enqueue(bytes.slice(0, 2));
+                    controller.enqueue(bytes.slice(2));
+                },
+                cancel() {
+                    cancelled = true;
+                }
+            })
+        );
+    }
+    await expect(readJsonResponse(response(), bytes.length - 1)).rejects.toBeInstanceOf(ResourceLimitError);
+    expect(cancelled).toBe(true);
+    const stream = new ReadableStream({
+        start(controller) {
+            controller.enqueue(bytes.slice(0, 2));
+            controller.enqueue(bytes.slice(2));
+            controller.close();
+        }
+    });
+    await expect(readJsonResponse(new Response(stream), bytes.length)).resolves.toBe('🍎');
+    await expect(readJsonResponse(new Response('{'))).rejects.toBeInstanceOf(SyntaxError);
+});
+
+it('distinguishes local transport limits from a server rejecting its own result', async () => {
+    const server = serve({ maxResultNodes: 0 });
+    try {
+        await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('Missing loopback address');
+        const url = 'http://127.0.0.1:' + address.port + '/mcp';
+        await expect(callValue(httpClient(url, { maxResponseBytes: 1 }), 'typed_query')).rejects.toBeInstanceOf(ResourceLimitError);
+        await expect(callValue(httpClient(url), 'typed_query')).rejects.toThrow('Server resource limit exceeded');
+    } finally {
+        server.close();
+    }
 });

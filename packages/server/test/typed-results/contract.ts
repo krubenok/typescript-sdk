@@ -58,26 +58,80 @@ function registry(context: 'input' | 'result' = 'result'): Ajv2020 {
 
 export class ToolError extends Error {}
 
-// Bound JSON work before recursive parsing or compiling untrusted schemas.
-function checkBudget(value: unknown, envelopeRoot = false, depth = 0, budget?: { nodes: number; chars: number }): void {
-    budget ??= { nodes: 10_000, chars: 4_000_000 };
-    if (depth > 64 || --budget.nodes < 0) throw new Error('Tool data too complex');
-    if (typeof value === 'string') budget.chars -= value.length;
-    if (value && typeof value === 'object') {
-        for (const [key, child] of Object.entries(value)) {
-            budget.chars -= key.length;
-            // A flat worksheet can have more than 10,000 scalar fields. Only the
-            // envelope's result gets its own node allowance. Depth and text limits still span the message.
-            if (envelopeRoot && key === 'result') {
-                const data = { nodes: 32_768, chars: budget.chars };
-                checkBudget(child, false, depth + 1, data);
-                budget.chars = data.chars;
-            } else {
-                checkBudget(child, false, depth + 1, budget);
+export class ResourceLimitError extends Error {
+    override name = 'ResourceLimitError';
+    constructor(limit: string, maximum: number) {
+        super(`Local resource limit exceeded: ${limit} (${maximum})`);
+    }
+}
+
+export interface ValidationLimits {
+    maxDepth?: number;
+    maxSchemaNodes?: number;
+    maxSchemaChars?: number;
+    // Optional application policy. The result is independent of the schema budget.
+    maxResultNodes?: number;
+    maxResultChars?: number;
+}
+
+function limit(value: number | undefined, fallback: number): number {
+    if (value === undefined) return fallback;
+    if (!Number.isSafeInteger(value) || value < 0) throw new RangeError('Expected a non-negative safe integer limit');
+    return value;
+}
+
+// Count decoded bytes even when the response is compressed or has no Content-Length.
+export async function readJsonResponse(response: Response, maxResponseBytes?: number): Promise<unknown> {
+    const maximum = limit(maxResponseBytes, 16 * 1024 * 1024);
+    if (!response.body) throw new SyntaxError('Missing JSON response body');
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let bytes = 0;
+    let text = '';
+    try {
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            bytes += value.byteLength;
+            if (bytes > maximum) {
+                void reader.cancel().catch(() => {});
+                throw new ResourceLimitError('response bytes', maximum);
             }
+            text += decoder.decode(value, { stream: true });
+        }
+    } finally {
+        reader.releaseLock();
+    }
+    return JSON.parse(text + decoder.decode());
+}
+
+// Check depth before recursive parsing. Each schema document gets its own
+// budget. The response schema shares its budget with metadata and extensions.
+function checkBudget(value: unknown, limits: ValidationLimits, envelopeRoot = false): void {
+    const depthLimit = limit(limits.maxDepth, 64);
+    function budget(label: string, nodes: number, chars: number) {
+        return { label, nodes, chars, count: 0, length: 0 };
+    }
+    const schemaBudget = budget('schema or envelope', limit(limits.maxSchemaNodes, 10_000), limit(limits.maxSchemaChars, 4_000_000));
+    const resultBudget = budget('result', limit(limits.maxResultNodes, Infinity), limit(limits.maxResultChars, Infinity));
+    function visit(item: unknown, depth: number, current: typeof schemaBudget, keyLength = 0): void {
+        if (depth > depthLimit) throw new ResourceLimitError('JSON depth', depthLimit);
+        if (++current.count > current.nodes) throw new ResourceLimitError(current.label + ' nodes', current.nodes);
+        current.length += keyLength + (typeof item === 'string' ? item.length : 0);
+        if (current.length > current.chars) throw new ResourceLimitError(current.label + ' characters', current.chars);
+        if (!item || typeof item !== 'object') return;
+        if (Array.isArray(item)) {
+            for (const child of item) visit(child, depth + 1, current);
+            return;
+        }
+        for (const key in item) {
+            if (!Object.hasOwn(item, key)) continue;
+            const child = (item as Record<string, unknown>)[key];
+            if (envelopeRoot && depth === 0 && key === 'result') visit(child, depth + 1, resultBudget);
+            else visit(child, depth + 1, current, key.length);
         }
     }
-    if (budget.chars < 0) throw new Error('Tool data too large');
+    visit(value, 0, schemaBudget);
 }
 
 function validate(ajv: Ajv2020, definition: Schema, value: unknown): void {
@@ -87,8 +141,12 @@ function validate(ajv: Ajv2020, definition: Schema, value: unknown): void {
 }
 
 // Both the producer and consumer use the same validation boundary.
-export function readResult(outputSchema: Schema, wire: unknown): { result: z.infer<typeof envelope>['result']; resultSchema: Schema } {
-    checkBudget(wire, true);
+export function readResult(
+    outputSchema: Schema,
+    wire: unknown,
+    limits: ValidationLimits = {}
+): { result: z.infer<typeof envelope>['result']; resultSchema: Schema } {
+    checkBudget(wire, limits, true);
     const { result, resultSchema, isError } = envelope.parse(wire);
     if (isError) {
         if (typeof result !== 'string' || resultSchema.type !== 'string' || Object.keys(resultSchema).length !== 1)
@@ -96,7 +154,7 @@ export function readResult(outputSchema: Schema, wire: unknown): { result: z.inf
         throw new ToolError(result);
     }
     const ajv = registry();
-    checkBudget(outputSchema);
+    checkBudget(outputSchema, limits);
     schema.parse(outputSchema);
     // Only absolute discovery IDs can name a separate schema document.
     const id = outputSchema.$id;
@@ -134,7 +192,7 @@ export const tools: Tool[] = [
     }
 ];
 
-export function call(name: string, args: unknown): z.infer<typeof envelope> {
+export function call(name: string, args: unknown, limits: ValidationLimits = {}): z.infer<typeof envelope> {
     const tool = tools.find(t => t.name === name);
     if (!tool) throw new RangeError('Unknown tool');
     if (
@@ -154,7 +212,7 @@ export function call(name: string, args: unknown): z.infer<typeof envelope> {
                       resultSchema: { type: 'array', items: { type: 'object', properties: { id: { type: 'integer' } }, required: ['id'] } }
                   }
                 : { result: 0, resultSchema: { $ref: 'urn:example:lookup#/$defs/count' } };
-    return { resultType: 'complete', ...readResult(tool.outputSchema, value) };
+    return { resultType: 'complete', ...readResult(tool.outputSchema, value, limits) };
 }
 
 function echoImage(args: unknown) {

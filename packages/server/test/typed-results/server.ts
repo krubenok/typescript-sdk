@@ -1,10 +1,11 @@
 import { createServer } from 'node:http';
 
 import { WebStandardStreamableHTTPServerTransport } from '../../src/server/streamableHttp';
-import { call, revision, tools } from './contract';
+import type { ValidationLimits } from './contract';
+import { call, ResourceLimitError, revision, tools } from './contract';
 
 // Isolate the proposed wire shape from the released tools/call codecs.
-export async function handle(request: Request): Promise<Response> {
+export async function handle(request: Request, limits?: ValidationLimits): Promise<Response> {
     const transport = new WebStandardStreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
         enableJsonResponse: true,
@@ -25,13 +26,14 @@ export async function handle(request: Request): Promise<Response> {
                 method === 'tools/list'
                     ? { resultType: 'complete', cacheScope: 'private', ttlMs: 0, tools }
                     : method === 'tools/call'
-                      ? call(String(params?.name), params?.arguments ?? {})
+                      ? call(String(params?.name), params?.arguments ?? {}, limits)
                       : method === 'server/discover'
                         ? { resultType: 'complete', supportedVersions: [revision], capabilities: { tools: {} } }
                         : undefined;
             if (!result) return void sendError(-32_601, 'Unknown method');
             void transport.send({ jsonrpc: '2.0', id, result });
-        } catch {
+        } catch (error) {
+            if (error instanceof ResourceLimitError) return void sendError(-32_603, 'Server resource limit exceeded');
             void sendError(-32_603, 'Invalid server result');
         }
     };
@@ -39,7 +41,7 @@ export async function handle(request: Request): Promise<Response> {
     return transport.handleRequest(request);
 }
 
-export function serve() {
+export function serve(limits?: ValidationLimits) {
     return createServer(async (req, res) => {
         try {
             if (req.method !== 'POST' || req.url !== '/mcp') return void res.writeHead(404).end();
@@ -56,7 +58,8 @@ export function serve() {
                             : {}
                     ),
                     body: Buffer.concat(chunks)
-                })
+                }),
+                limits
             );
             res.writeHead(response.status, Object.fromEntries(response.headers)).end(await response.text());
         } catch {

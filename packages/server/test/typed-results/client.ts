@@ -1,6 +1,7 @@
 import { z } from 'zod/v4';
 
-import { discoveryTool, readResult, revision } from './contract';
+import type { ValidationLimits } from './contract';
+import { discoveryTool, readJsonResponse, readResult, revision } from './contract';
 
 type Params = Record<string, unknown>;
 type Request = (method: string, params: Params) => Promise<unknown>;
@@ -13,7 +14,13 @@ const paused = z.object({
 
 // Bind the transport to a single server, authorization context and revision.
 // Fetch fresh definitions for each call so later calls observe listing changes.
-export async function callRaw(request: Request, name: string, args: Params = {}, answer?: (requests: Params) => Promise<Params>) {
+export async function callRaw(
+    request: Request,
+    name: string,
+    args: Params = {},
+    answer?: (requests: Params) => Promise<Params>,
+    limits?: ValidationLimits
+) {
     const seen = new Set<string>();
     let cursor: string | undefined;
     do {
@@ -26,7 +33,7 @@ export async function callRaw(request: Request, name: string, args: Params = {},
             let wire = await request('tools/call', params);
             for (let round = 0; round <= 32; round++) {
                 const next = paused.safeParse(wire);
-                if (!next.success) return readResult(snapshot, wire);
+                if (!next.success) return readResult(snapshot, wire, limits);
                 const { inputRequests, requestState } = next.data;
                 if (round === 32) break;
                 if (!answer || (!inputRequests && !requestState)) throw new Error('Missing continuation input');
@@ -41,12 +48,12 @@ export async function callRaw(request: Request, name: string, args: Params = {},
     throw new Error('Tool absent from discovery');
 }
 
-export async function callValue(request: Request, name: string, args: Params = {}) {
-    const { result } = await callRaw(request, name, args);
+export async function callValue(request: Request, name: string, args: Params = {}, limits?: ValidationLimits) {
+    const { result } = await callRaw(request, name, args, undefined, limits);
     return result;
 }
 
-export function httpClient(url: string): Request {
+export function httpClient(url: string, options: { maxResponseBytes?: number } = {}): Request {
     let sequence = 0;
     return async (method, params) => {
         const id = ++sequence;
@@ -80,7 +87,7 @@ export function httpClient(url: string): Request {
                 result: z.unknown(),
                 error: z.object({ message: z.string() }).optional()
             })
-            .parse(await response.json());
+            .parse(await readJsonResponse(response, options.maxResponseBytes));
         if (reply.error || !response.ok) throw new Error(reply.error?.message ?? 'Protocol failure');
         return reply.result;
     };
