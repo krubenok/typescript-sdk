@@ -146,3 +146,19 @@ it('removes audience when echoing an image and preserves priority', async () => 
     const reply = await rpc('tools/call', { name: 'typed_media', arguments: { image } });
     expect(reply.result).toHaveProperty('result.annotations', { priority: 0.5 });
 });
+
+it('bounds result data separately from schemas without resetting depth or text limits', () => {
+    const resultSchema = { type: 'array', items: { type: 'integer' } };
+    const result = Array(12_000).fill(1);
+    expect(readResult(resultSchema, { result, resultSchema }).result).toEqual(result);
+    expect(() => readResult({}, { result: Array(32_768).fill(1), resultSchema: {} })).toThrow('too complex');
+    const oversized = { result: Array(10_000).fill(1) };
+    expect(() => readResult(oversized, { result, resultSchema })).toThrow('too complex');
+    expect(() => readResult({}, { result, resultSchema: oversized })).toThrow('too complex');
+    expect(() => readResult({}, { result: 'x'.repeat(3_000_000), resultSchema: {}, _meta: { note: 'x'.repeat(1_000_000) } })).toThrow(
+        'too large'
+    );
+    const nested = Array.from({ length: 65 }).reduce<unknown>(v => ({ result: v }), 0);
+    expect(() => readResult({}, { result: nested, resultSchema: {} })).toThrow('too complex');
+    expect(() => readResult(resultSchema, { result: [...result, 'wrong'], resultSchema })).toThrow('Invalid tool value');
+});

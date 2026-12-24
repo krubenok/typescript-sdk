@@ -59,14 +59,22 @@ function registry(context: 'input' | 'result' = 'result'): Ajv2020 {
 export class ToolError extends Error {}
 
 // Bound JSON work before recursive parsing or compiling untrusted schemas.
-function checkBudget(value: unknown, depth = 0, budget?: { nodes: number; chars: number }): void {
+function checkBudget(value: unknown, envelopeRoot = false, depth = 0, budget?: { nodes: number; chars: number }): void {
     budget ??= { nodes: 10_000, chars: 4_000_000 };
     if (depth > 64 || --budget.nodes < 0) throw new Error('Tool data too complex');
     if (typeof value === 'string') budget.chars -= value.length;
     if (value && typeof value === 'object') {
         for (const [key, child] of Object.entries(value)) {
             budget.chars -= key.length;
-            checkBudget(child, depth + 1, budget);
+            // A flat worksheet can have more than 10,000 scalar fields. Only the
+            // envelope's result gets its own node allowance. Depth and text limits still span the message.
+            if (envelopeRoot && key === 'result') {
+                const data = { nodes: 32_768, chars: budget.chars };
+                checkBudget(child, false, depth + 1, data);
+                budget.chars = data.chars;
+            } else {
+                checkBudget(child, false, depth + 1, budget);
+            }
         }
     }
     if (budget.chars < 0) throw new Error('Tool data too large');
@@ -80,7 +88,7 @@ function validate(ajv: Ajv2020, definition: Schema, value: unknown): void {
 
 // Both the producer and consumer use the same validation boundary.
 export function readResult(outputSchema: Schema, wire: unknown): { result: z.infer<typeof envelope>['result']; resultSchema: Schema } {
-    checkBudget(wire);
+    checkBudget(wire, true);
     const { result, resultSchema, isError } = envelope.parse(wire);
     if (isError) {
         if (typeof result !== 'string' || resultSchema.type !== 'string' || Object.keys(resultSchema).length !== 1)
