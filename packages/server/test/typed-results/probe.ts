@@ -3,7 +3,7 @@ import { ToolError } from './contract';
 
 const request = httpClient(process.argv[2]!);
 const outcomes: Record<string, unknown> = {};
-for (const name of ['valid', 'advertised', 'runtime', 'unresolved', 'shadow', 'failure']) {
+for (const name of ['log', 'valid', 'advertised', 'runtime', 'unresolved', 'shadow', 'failure']) {
     try {
         outcomes[name] = await callValue(request, name);
     } catch (error) {

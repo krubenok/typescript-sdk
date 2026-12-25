@@ -41,6 +41,14 @@ it('discovers and consumes terminal results over the SDK HTTP transport', async 
     expect(unknown.error?.code).toBe(-32_602);
 });
 
+it('delivers a successful build log as a decoded multiline string without metadata', async () => {
+    const request = async (method: string, params: Record<string, unknown>) => {
+        const { result } = await rpc(method, params);
+        return result;
+    };
+    await expect(callValue(request, 'typed_log')).resolves.toBe('Build failed.\nMissing file: main.ts');
+});
+
 it('preserves false, returns the runtime schema and excludes UI metadata', () => {
     expect(
         readResult({}, { result: false, resultSchema: { type: 'boolean' }, _meta: { 'io.modelcontextprotocol/ui': { secret: true } } })

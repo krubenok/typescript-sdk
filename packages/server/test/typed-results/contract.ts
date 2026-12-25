@@ -213,6 +213,7 @@ export const tools: Tool[] = [
     },
     { name: 'typed_notify', inputSchema: { type: 'object' }, outputSchema: { type: 'null' } },
     { name: 'typed_query', inputSchema: { type: 'object' }, outputSchema: {} },
+    { name: 'typed_log', inputSchema: { type: 'object' }, outputSchema: string },
     {
         name: 'typed_media',
         inputSchema: { type: 'object', properties: { image: { $ref: 'urn:mcp:image' } }, required: ['image'] },
@@ -229,17 +230,35 @@ export function call(name: string, args: unknown, limits: ValidationLimits = {})
     ) {
         return { resultType: 'complete', isError: true, result: 'Tool arguments rejected', resultSchema: string };
     }
-    const value =
-        name === 'typed_media'
-            ? { result: echoImage(args), resultSchema: tool.outputSchema }
-            : name === 'typed_notify'
-              ? { result: null, resultSchema: tool.outputSchema }
-              : name === 'typed_query'
-                ? {
-                      result: [],
-                      resultSchema: { type: 'array', items: { type: 'object', properties: { id: { type: 'integer' } }, required: ['id'] } }
-                  }
-                : { result: 0, resultSchema: { $ref: 'urn:example:lookup#/$defs/count' } };
+    let value;
+    switch (name) {
+        case 'typed_log': {
+            value = { result: 'Build failed.\nMissing file: main.ts', resultSchema: tool.outputSchema };
+            break;
+        }
+        case 'typed_media': {
+            value = { result: echoImage(args), resultSchema: tool.outputSchema };
+            break;
+        }
+        case 'typed_notify': {
+            value = { result: null, resultSchema: tool.outputSchema };
+            break;
+        }
+        case 'typed_query': {
+            value = {
+                result: [],
+                resultSchema: { type: 'array', items: { type: 'object', properties: { id: { type: 'integer' } }, required: ['id'] } }
+            };
+            break;
+        }
+        case 'typed_lookup': {
+            value = { result: 0, resultSchema: { $ref: 'urn:example:lookup#/$defs/count' } };
+            break;
+        }
+        default: {
+            throw new RangeError('Missing fixture handler');
+        }
+    }
     return { resultType: 'complete', ...readResult(tool.outputSchema, value, limits) };
 }
 
