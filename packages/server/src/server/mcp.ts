@@ -49,7 +49,7 @@ import type * as z from 'zod/v4';
 import { getCompleter, isCompletable } from './completable';
 import type { ServerOptions } from './server';
 import { Server } from './server';
-import { typedOutputSchemas,typedRevision } from './typedResults';
+import { typedOutputSchemas, typedRevision } from './typedResults';
 
 /**
  * High-level MCP server that provides a simpler API for working with resources, tools, and prompts.
