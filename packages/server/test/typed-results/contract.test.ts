@@ -217,3 +217,17 @@ it('distinguishes local transport limits from a server rejecting its own result'
         server.close();
     }
 });
+
+it('isolates cached validators by discovery identity and replaces changed schemas', () => {
+    const output = { $id: 'urn:example:cache', type: 'integer' };
+    const wire = { result: 1, resultSchema: { $id: 'urn:example:runtime', minimum: 0 } };
+    expect(readResult(output, wire).result).toBe(1);
+    wire.resultSchema.minimum = 2;
+    expect(() => readResult(output, wire)).toThrow('Invalid tool value');
+    expect(() => readResult(output, { result: 2, resultSchema: { $ref: 'urn:example:runtime' } })).toThrow();
+    expect(readResult(output, { ...wire, result: 2 }).result).toBe(2);
+    expect(() => readResult(output, { ...wire, result: 2 }, { maxSchemaNodes: 1 })).toThrow(ResourceLimitError);
+    output.type = 'string';
+    expect(() => readResult(output, wire)).toThrow('Invalid tool value');
+    expect(readResult(output, { result: 'ok', resultSchema: {} }).result).toBe('ok');
+});

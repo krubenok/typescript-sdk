@@ -134,10 +134,54 @@ function checkBudget(value: unknown, limits: ValidationLimits, envelopeRoot = fa
     visit(value, 0, schemaBudget);
 }
 
-function validate(ajv: Ajv2020, definition: Schema, value: unknown): void {
-    if (definition.$ref === '#' || definition.$async !== undefined || !ajv.validate(definition, value)) {
-        throw new Error('Invalid tool value: ' + ajv.errorsText());
+// One entry per live discovery object, with one replaceable runtime schema.
+// Never register a response identifier in the discovery registry.
+function compile(definition: Schema, advertised?: Schema) {
+    if (definition.$ref === '#' || definition.$async !== undefined) throw new Error('Invalid tool value: unsupported schema');
+    const ajv = registry();
+    if (advertised && typeof advertised.$id === 'string' && URL.canParse(advertised.$id)) ajv.addSchema(advertised);
+    if (typeof definition.$id === 'string') {
+        if (definition.$id === advertised?.$id) throw new Error('Conflicting schema identifier');
+        if (advertised || URL.canParse(definition.$id)) ajv.addSchema(definition);
     }
+    const validate = ajv.compile(definition);
+    return (value: unknown) => {
+        if (!validate(value)) throw new Error('Invalid tool value: ' + ajv.errorsText(validate.errors));
+    };
+}
+
+function prepare(output: Schema) {
+    const definition = structuredClone(output);
+    const validate = compile(definition);
+    let last: { schema: Schema; check: ReturnType<typeof compile> } | undefined;
+    return {
+        definition,
+        check(value: unknown, runtime: Schema) {
+            validate(value);
+            if (isDeepStrictEqual(definition, runtime)) return;
+            if (!last || !isDeepStrictEqual(last.schema, runtime)) {
+                const snapshot = structuredClone(runtime);
+                last = { schema: snapshot, check: compile(snapshot, definition) };
+            }
+            last.check(value);
+        }
+    };
+}
+
+const validators = new WeakMap<Schema, ReturnType<typeof prepare>>();
+
+function validatorFor(output: Schema, limits: ValidationLimits) {
+    checkBudget(output, limits);
+    const existing = validators.get(output);
+    if (existing && isDeepStrictEqual(existing.definition, output)) return existing.check;
+    schema.parse(output);
+    const entry = prepare(output);
+    validators.set(output, entry);
+    return entry.check;
+}
+
+export function prepareResult(output: Schema, limits: ValidationLimits = {}): void {
+    validatorFor(output, limits);
 }
 
 // Both the producer and consumer use the same validation boundary.
@@ -153,23 +197,7 @@ export function readResult(
             throw new Error('Malformed tool error');
         throw new ToolError(result);
     }
-    const ajv = registry();
-    checkBudget(outputSchema, limits);
-    schema.parse(outputSchema);
-    // Only absolute discovery IDs can name a separate schema document.
-    const id = outputSchema.$id;
-    const absolute = typeof id === 'string' && URL.canParse(id);
-    if (absolute) ajv.addSchema(outputSchema);
-    validate(ajv, outputSchema, result);
-    // An identical inline repeat does not introduce a second binding.
-    if (!isDeepStrictEqual(outputSchema, resultSchema)) {
-        const runtime = absolute ? ajv : registry();
-        if (typeof resultSchema.$id === 'string') {
-            if (resultSchema.$id === id) throw new Error('Conflicting schema identifier');
-            runtime.addSchema(resultSchema);
-        }
-        validate(runtime, resultSchema, result);
-    }
+    validatorFor(outputSchema, limits)(result, resultSchema);
     return { result, resultSchema };
 }
 

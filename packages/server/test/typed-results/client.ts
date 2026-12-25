@@ -1,7 +1,9 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import { z } from 'zod/v4';
 
 import type { ValidationLimits } from './contract';
-import { discoveryTool, readJsonResponse, readResult, revision } from './contract';
+import { discoveryTool, prepareResult, readJsonResponse, readResult, revision } from './contract';
 
 type Params = Record<string, unknown>;
 type Request = (method: string, params: Params) => Promise<unknown>;
@@ -11,6 +13,9 @@ const paused = z.object({
     requestState: z.string().optional(),
     inputRequests: z.record(z.string(), z.unknown()).optional()
 });
+
+// Only retain the last definition on this transport. Discovery still runs on every call.
+const previous = new WeakMap<Request, { name: string; schema: Params }>();
 
 // Bind the transport to a single server, authorization context and revision.
 // Fetch fresh definitions for each call so later calls observe listing changes.
@@ -28,7 +33,11 @@ export async function callRaw(
         const listing = page.parse(await request('tools/list', cursor ? { cursor } : {}));
         const tool = listing.tools.find(t => t.name === name);
         if (tool) {
-            const snapshot = structuredClone(tool.outputSchema);
+            const last = previous.get(request);
+            const snapshot =
+                last?.name === name && isDeepStrictEqual(last.schema, tool.outputSchema) ? last.schema : structuredClone(tool.outputSchema);
+            prepareResult(snapshot, limits);
+            previous.set(request, { name, schema: snapshot });
             const params = { name, arguments: args };
             let wire = await request('tools/call', params);
             for (let round = 0; round <= 32; round++) {
