@@ -13,23 +13,27 @@ import type { Server } from './server';
 
 export { TYPED_TOOL_REVISION as typedRevision } from '@modelcontextprotocol/core-internal';
 
-type Schema = Record<string, unknown>;
-
 /** Raw JSON Schema registration for a dynamic tool or an existing tool catalog. */
 export type TypedToolOptions = Pick<Tool, 'inputSchema' | 'title' | 'description' | 'annotations' | 'icons' | '_meta'> & {
-    outputSchema: Schema;
+    outputSchema: Record<string, unknown>;
     legacyContent?: (value: unknown) => CallToolResult['content'];
 };
 
 /** The SDK infers the runtime schema for fixed types and unambiguous unions. */
-export type TypedToolReply = { result: unknown; resultSchema?: Schema; _meta?: CallToolResult['_meta'] } | InputRequiredResult;
+export type TypedToolReply =
+    | { result: unknown; resultSchema?: Record<string, unknown>; _meta?: CallToolResult['_meta'] }
+    | InputRequiredResult;
 export type TypedToolHandler = (args: Record<string, unknown>, ctx: ServerContext) => TypedToolReply | Promise<TypedToolReply>;
 
-export const typedOutputSchemas = new WeakMap<Server, (name: string) => Schema | undefined>();
+export const typedOutputSchemas = new WeakMap<Server, (name: string) => Record<string, unknown> | undefined>();
 
 // Reuse normal registration, argument checking and legacy projection. Defer
 // compilation until a tool is used, especially for per-request HTTP factories.
-export function typedSchema<T>(schema: Schema, role: 'input' | 'output', limits?: ValidationLimits): StandardSchemaWithJSON<T, T> {
+export function typedSchema<T>(
+    schema: Record<string, unknown>,
+    role: 'input' | 'output',
+    limits?: ValidationLimits
+): StandardSchemaWithJSON<T, T> {
     let validate: ((value: unknown) => void) | undefined;
     return {
         '~standard': {
@@ -54,7 +58,12 @@ export function typedSchema<T>(schema: Schema, role: 'input' | 'output', limits?
     };
 }
 
-export async function typedResult(value: CallToolResult, schema: Schema, runtime: unknown, limits?: ValidationLimits): Promise<Result> {
+export async function typedResult(
+    value: CallToolResult,
+    schema: Record<string, unknown>,
+    runtime: unknown,
+    limits?: ValidationLimits
+): Promise<Result> {
     const meta = value._meta === undefined ? {} : { _meta: value._meta };
     if (value.isError) {
         const message = value.content.find(block => block.type === 'text')?.text ?? 'Tool execution failed';

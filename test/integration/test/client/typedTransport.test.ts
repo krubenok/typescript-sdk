@@ -140,11 +140,12 @@ it('rejects an in-band revision switch once stdio is pinned to a tool operation'
     onTestFinished(() => transport.close());
     await transport.start();
     const request = async (id: number, version: string) => {
-        const reply = Promise.withResolvers<unknown>();
-        transport.onmessage = message => {
-            if ('id' in message && message.id === id) reply.resolve(message);
-        };
-        transport.onerror = reply.reject;
+        const reply = new Promise<unknown>((resolve, reject) => {
+            transport.onmessage = message => {
+                if ('id' in message && message.id === id) resolve(message);
+            };
+            transport.onerror = reject;
+        });
         await transport.send({
             jsonrpc: '2.0',
             id,
@@ -158,7 +159,7 @@ it('rejects an in-band revision switch once stdio is pinned to a tool operation'
                 }
             }
         });
-        return reply.promise;
+        return reply;
     };
     await expect(request(1, 'draft-sep-3676')).resolves.toMatchObject({ result: { result: null } });
     await expect(request(2, '2026-07-28')).resolves.toMatchObject({ error: { code: -32_022 } });
