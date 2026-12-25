@@ -46,7 +46,7 @@ The SDK fetches all discovery pages before the draft call unless you pass a matc
 
 HTTP and stdio support the same opt-in. Configure `maxResponseBytes` on `StreamableHTTPClientTransport` for decoded HTTP response bytes or each SSE event. The draft defaults to 16 MiB. Earlier revisions retain their defaults. The stdio transport uses `maxBufferSize` (10 MiB by default). To bound validation and application workloads separately, pass limits such as `experimentalTypedResults: { maxDepth: 48, maxMediaBytes: 2_000_000 }`. No result character or node cap applies by default. A local budget failure raises `ResourceLimitError`. An oversized stdio frame closes the shared channel, so all pending calls receive that error. Values are never shortened to fit a budget.
 
-See the [coverage map and limits](../server/test/typed-results/README.md) for executable examples, supported revisions and the host's responsibilities.
+See the [coverage map and limits](https://github.com/krubenok/typescript-sdk/blob/sep/unified-typed-tool-results/packages/server/test/typed-results/README.md) for executable examples, supported revisions and the host's responsibilities.
 
 ## Documentation
 

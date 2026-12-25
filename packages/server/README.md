@@ -73,7 +73,7 @@ server.registerTypedTool('list_rows', { inputSchema: { type: 'object' }, outputS
 }));
 ```
 
-Omit `resultSchema` to reuse the advertised schema or let the SDK narrow an unambiguous root union. The server checks the actual result against both schemas. To set local budgets pass `typedResultLimits` to the `McpServer` constructor. See the [conformance fixtures and coverage map](test/typed-results/README.md) for errors, media, dynamic results and input rounds.
+Omit `resultSchema` to reuse the advertised schema or let the SDK narrow an unambiguous root union. The server checks the actual result against both schemas. To set local budgets pass `typedResultLimits` to the `McpServer` constructor. See the [conformance fixtures and coverage map](https://github.com/krubenok/typescript-sdk/blob/sep/unified-typed-tool-results/packages/server/test/typed-results/README.md) for errors, media, dynamic results and input rounds.
 
 ## Documentation
 
