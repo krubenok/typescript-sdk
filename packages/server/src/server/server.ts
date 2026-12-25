@@ -64,6 +64,7 @@ import {
 import { DefaultJsonSchemaValidator } from '@modelcontextprotocol/server/_shims';
 
 import { coerceEmbeddedInputRequest, LegacyInputRequiredShim, resolveLegacyShimOptions } from './legacyInputRequiredShim';
+import { typedOutputSchemas, typedResult, typedRevision } from './typedResults';
 
 /**
  * The request methods whose 2026-07-28 result vocabulary includes
@@ -530,6 +531,10 @@ export class Server extends Protocol<ServerContext> {
                 );
             }
 
+            const typed = this._negotiatedProtocolVersion === typedRevision;
+            const schema = typed ? typedOutputSchemas.get(this)?.(validatedRequest.value.params.name) : undefined;
+            if (typed && !schema) throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Unknown typed tool');
+
             const result = await this._invokeInputRequiredCapableHandler('tools/call', handler, request, ctx);
             if (isInputRequiredResult(result)) {
                 // Already checked by the seam; the CallToolResult schema does
@@ -553,7 +558,7 @@ export class Server extends Protocol<ServerContext> {
                 );
             }
 
-            return validationResult.value;
+            return schema ? typedResult(validationResult.value, schema) : validationResult.value;
         };
     }
 

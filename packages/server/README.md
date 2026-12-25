@@ -21,6 +21,46 @@ TypeScript ≥6.0 no longer auto-includes `@types/*` — add `"types": ["node"]`
 Optional framework adapters: [`@modelcontextprotocol/express`](https://www.npmjs.com/package/@modelcontextprotocol/express), [`@modelcontextprotocol/fastify`](https://www.npmjs.com/package/@modelcontextprotocol/fastify), [`@modelcontextprotocol/hono`](https://www.npmjs.com/package/@modelcontextprotocol/hono),
 [`@modelcontextprotocol/node`](https://www.npmjs.com/package/@modelcontextprotocol/node).
 
+## One tool for released clients and SEP-3676
+
+This branch adds an experimental HTTP option for [SEP-3676](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3676). The adopting revision is unassigned. Only clients explicitly selecting `draft-sep-3676` receive typed results. The option defaults to off.
+
+Use `registerValueTool` to return the domain value once. The SDK infers the handler's input and return types from the schemas.
+
+```ts
+import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
+import { z } from 'zod/v4';
+
+export const endpoint = createMcpHandler(
+    () => {
+        const server = new McpServer({ name: 'catalog', version: '1.0.0' });
+        server.registerValueTool(
+            'tags',
+            {
+                inputSchema: z.object({ category: z.string() }),
+                outputSchema: z.array(z.string()),
+                legacyContent: tags => [{ type: 'text', text: tags.join(', ') }]
+            },
+            ({ category }) => (category === 'fruit' ? ['apple', 'pear'] : [])
+        );
+        return server;
+    },
+    { experimentalTypedResults: true }
+);
+```
+
+Omit `legacyContent` for plain strings and JSON text for other values. Supply it to preserve an existing summary or rich content blocks. It runs only for earlier revisions. For the fruit example, discovery and calls agree on each revision.
+
+| Revision       | Advertised output    | Completed result                                                         |
+| -------------- | -------------------- | ------------------------------------------------------------------------ |
+| 2025-11-25     | Object with `result` | `content` plus `structuredContent: { result: ["apple", "pear"] }`        |
+| 2026-07-28     | Array of strings     | `content` plus `structuredContent: ["apple", "pear"]`                    |
+| draft-sep-3676 | Array of strings     | `result: ["apple", "pear"]` plus the advertised schema as `resultSchema` |
+
+**Migrating existing tools.** Keep `registerTool` if you already return `content` and `structuredContent`. Before enabling this option, review every tool with an output schema. The draft exposes its entire structured value to programs and potentially models. Move private UI data into `_meta`. The SDK preserves `_meta` separately and discards the legacy presentation on draft calls. For execution errors, use a safe first text block or throw a safe message. A failed call never triggers a retry on another revision.
+
+Tools without a convertible `outputSchema` remain available to earlier clients only. To migrate a text-only tool, register it with `outputSchema: z.string()` and return the string from a value handler. This HTTP preview requires a high-level `McpServer` factory. The [conformance fixture](test/typed-results/README.md) uses a separate test-only revision tag.
+
 ## Documentation
 
 - **[Repository README](https://github.com/modelcontextprotocol/typescript-sdk#readme)** — overview, package layout, examples

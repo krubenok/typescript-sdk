@@ -49,6 +49,7 @@ import type * as z from 'zod/v4';
 import { getCompleter, isCompletable } from './completable';
 import type { ServerOptions } from './server';
 import { Server } from './server';
+import { typedOutputSchemas,typedRevision } from './typedResults';
 
 /**
  * High-level MCP server that provides a simpler API for working with resources, tools, and prompts.
@@ -165,6 +166,10 @@ export class McpServer {
 
         this.server.assertCanSetRequestHandler('tools/list');
         this.server.assertCanSetRequestHandler('tools/call');
+        typedOutputSchemas.set(this.server, name => {
+            const tool = this._registeredTools[name];
+            return tool?.enabled ? tool.outputSchemaJson : undefined;
+        });
 
         this.server.registerCapabilities({
             tools: {
@@ -179,7 +184,11 @@ export class McpServer {
             'tools/list',
             (): ListToolsResult => ({
                 tools: Object.entries(this._registeredTools)
-                    .filter(([, tool]) => tool.enabled)
+                    .filter(
+                        ([, tool]) =>
+                            tool.enabled &&
+                            (this.server.getNegotiatedProtocolVersion() !== typedRevision || tool.outputSchemaJson !== undefined)
+                    )
                     .map(([name, tool]): Tool => {
                         const toolDefinition: Tool = {
                             name,
@@ -226,6 +235,7 @@ export class McpServer {
                 // `projectCallToolResult`. The codec receives the SAME advertised JSON Schema
                 // `tools/list` emits (and that the codec's `encodeResult('tools/list', …)` may have
                 // wrapped) so the listing and the call cannot diverge.
+                if (this.server.getNegotiatedProtocolVersion() === typedRevision) return result;
                 return this.server.projectCallToolResult(result, tool.outputSchemaJson);
             } catch (error) {
                 if (error instanceof ProtocolError && error.code === ProtocolErrorCode.UrlElicitationRequired) {
@@ -922,6 +932,38 @@ export class McpServer {
         this.sendToolListChanged();
 
         return registeredTool;
+    }
+
+    /**
+     * Register one JSON value handler for typed and earlier peers. Earlier peers
+     * receive structuredContent plus a text fallback, customizable as content blocks.
+     * @experimental
+     */
+    registerValueTool<Output extends StandardSchemaWithJSON, Input extends StandardSchemaWithJSON | undefined = undefined>(
+        name: string,
+        config: {
+            title?: string;
+            description?: string;
+            inputSchema?: Input;
+            outputSchema: Output;
+            annotations?: ToolAnnotations;
+            icons?: Icon[];
+            _meta?: Record<string, unknown>;
+            legacyContent?: (value: StandardSchemaWithJSON.InferOutput<Output>) => CallToolResult['content'];
+        },
+        handler: (
+            ...args: Parameters<ToolCallback<Input>>
+        ) => StandardSchemaWithJSON.InferOutput<Output> | Promise<StandardSchemaWithJSON.InferOutput<Output>>
+    ): RegisteredTool {
+        const callback = async (...args: Parameters<ToolCallback<Input>>): Promise<CallToolResult> => {
+            const value = await handler(...args);
+            if (this.server.getNegotiatedProtocolVersion() === typedRevision) return { content: [], structuredContent: value };
+            const content = config.legacyContent?.(value) ?? [
+                { type: 'text' as const, text: typeof value === 'string' ? value : JSON.stringify(value) }
+            ];
+            return { content, structuredContent: value };
+        };
+        return this.registerTool(name, config, callback as ToolCallback<Input>);
     }
 
     /**

@@ -1,5 +1,7 @@
 # SEP-3676 unified typed tool results prototype
 
+For one HTTP endpoint serving existing and draft clients, see the [SDK migration example](../../README.md#one-tool-for-released-clients-and-sep-3676).
+
 This runnable [draft SEP](https://github.com/krubenok/modelcontextprotocol/blob/sep/unified-typed-tool-results/seps/3676-unified-typed-tool-results.md) experiment uses the SDK's Web Standard HTTP transport, with explicit handlers and a small consumer in place of the published tool codecs. The conformance fork currently calls 2026-07-28 its draft. The loopback fixture uses that tag solely to exercise the proposal. Do not advertise these results to existing peers.
 
 From the SDK root with Node 24 and pnpm 10.26.1, run the tests and start the loopback fixture.

@@ -68,6 +68,7 @@ import type { ServerEventBus, ServerNotifier } from './serverEventBus';
 import { createServerNotifier, InMemoryServerEventBus } from './serverEventBus';
 import { DEFAULT_SSE_KEEP_ALIVE_MS } from './sseKeepAlive';
 import { WebStandardStreamableHTTPServerTransport } from './streamableHttp';
+import { typedRevision } from './typedResults';
 
 /* ------------------------------------------------------------------------ *
  * Factory and handler types
@@ -140,6 +141,14 @@ export type LegacyHttpHandler = (request: Request, options?: McpHandlerRequestOp
 
 /** Options for {@linkcode createMcpHandler}. */
 export interface CreateMcpHandlerOptions {
+    /**
+     * Advertise draft-sep-3676 alongside released revisions. Requires McpServer.
+     * Only tools with outputSchema are available on this draft. Review their
+     * structuredContent for private data before enabling this endpoint option.
+     * @experimental
+     */
+    experimentalTypedResults?: boolean;
+
     /**
      * How 2025-era (non-envelope) traffic is served:
      *
@@ -603,6 +612,9 @@ export async function isLegacyRequest(request: Request, parsedBody?: unknown): P
  */
 export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHandlerOptions = {}): McpHttpHandler {
     const { legacy, onerror, responseMode } = options;
+    const versions = options.experimentalTypedResults
+        ? [...SUPPORTED_MODERN_PROTOCOL_VERSIONS, typedRevision]
+        : SUPPORTED_MODERN_PROTOCOL_VERSIONS;
 
     // Construction-time guard for JavaScript callers passing a handler as the
     // legacy value: the option only selects a posture ('stateless' | 'reject').
@@ -649,12 +661,12 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
 
     async function serveModern(route: InboundModernRoute, request: Request, authInfo: AuthInfo | undefined): Promise<Response> {
         const claimedRevision = route.classification.revision;
-        if (claimedRevision === undefined || !SUPPORTED_MODERN_PROTOCOL_VERSIONS.includes(claimedRevision)) {
+        if (claimedRevision === undefined || !versions.includes(claimedRevision)) {
             // The claim names a revision this endpoint does not serve (an
             // unknown future revision, or a 2025-era revision delivered via the
             // envelope mechanism).
             const error = new UnsupportedProtocolVersionError({
-                supported: [...SUPPORTED_MODERN_PROTOCOL_VERSIONS],
+                supported: [...versions],
                 requested: claimedRevision ?? 'unknown'
             });
             reportError(error);
@@ -719,6 +731,10 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
             ...(authInfo !== undefined && { authInfo }),
             requestInfo: request
         });
+        if (options.experimentalTypedResults && !(product instanceof McpServer)) {
+            void product.close().catch(reportError);
+            throw new Error('experimentalTypedResults requires an McpServer factory');
+        }
         const server = product instanceof McpServer ? product.server : product;
 
         // Entry-handled `subscriptions/listen`: the router owns ack-first /
@@ -769,7 +785,7 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
         // Era-write at instance binding, then modern-only handler installation —
         // both before the instance is connected to the per-request transport.
         setNegotiatedProtocolVersion(server, claimedRevision);
-        installModernOnlyHandlers(server, SUPPORTED_MODERN_PROTOCOL_VERSIONS);
+        installModernOnlyHandlers(server, versions);
 
         if (meta !== undefined) {
             seedClientIdentityFromEnvelope(server, {
@@ -829,7 +845,7 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
                 ...(parsedBody !== undefined && { parsedBody })
             });
         }
-        const strict = modernOnlyStrictRejection(route, SUPPORTED_MODERN_PROTOCOL_VERSIONS);
+        const strict = modernOnlyStrictRejection(route, versions);
         if (strict === undefined) {
             // Legacy-classified notification on a modern-only endpoint:
             // acknowledged and dropped, never dispatched.
