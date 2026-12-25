@@ -114,4 +114,7 @@ export { withInputRequired } from '@modelcontextprotocol/core-internal';
 export { preloadSchemas } from '@modelcontextprotocol/core-internal';
 
 // re-export curated public API from core
+export type { CallToolResult as TypedToolResult } from './client/typedResults';
+export type { ValidationLimits as TypedResultLimits } from './client/typedResultTypes';
+export { ResourceLimitError, ToolError } from './client/typedResultTypes';
 export * from '@modelcontextprotocol/core-internal/public';

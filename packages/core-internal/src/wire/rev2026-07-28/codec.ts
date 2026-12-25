@@ -313,3 +313,27 @@ function getWireResultSchemas(): Record<string, z.ZodType> {
 export function warmWireResultSchemas2026(): void {
     getWireResultSchemas();
 }
+
+// Only the completed tools/call wire vocabulary changes here. Keep the
+// existing input-required driver and metadata checks. Client.callToolTyped
+// applies the JSON budget and validates both schemas against the pinned tool.
+export const typedToolCodec: WireCodec = {
+    ...rev2026Codec,
+    decodeResult(method, raw) {
+        if (method !== 'tools/call' || !isPlainObject(raw) || raw.resultType !== 'complete') {
+            return rev2026Codec.decodeResult(method, raw);
+        }
+        if (
+            !buildSchemas2026().ResultSchema.safeParse(raw).success ||
+            !Object.hasOwn(raw, 'result') ||
+            !isPlainObject(raw.resultSchema) ||
+            'content' in raw ||
+            'structuredContent' in raw
+        ) {
+            return { kind: 'invalid', error: new SdkError(SdkErrorCode.InvalidResult, 'Invalid SEP-3676 result', { method }) };
+        }
+        const lifted = { ...raw };
+        delete lifted['resultType'];
+        return { kind: 'complete', result: lifted as Result };
+    }
+};

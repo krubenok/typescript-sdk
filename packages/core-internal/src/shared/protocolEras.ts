@@ -46,3 +46,6 @@ export function legacyProtocolVersions(versions: readonly string[]): string[] {
 export function modernProtocolVersions(versions: readonly string[]): string[] {
     return versions.filter(version => isModernProtocolVersion(version));
 }
+
+/** Explicit experimental revision. Never enabled by the released version list. */
+export const TYPED_TOOL_REVISION = 'draft-sep-3676';

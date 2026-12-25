@@ -18,6 +18,31 @@ npm install @modelcontextprotocol/client
 
 TypeScript ≥6.0 no longer auto-includes `@types/*` — add `"types": ["node"]` to your `tsconfig.json` `compilerOptions` (the published `.d.mts` references `Buffer`).
 
+## Calling tools across protocol versions
+
+On this branch, opt into [SEP-3676](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3676) on the client. The adopting revision is unassigned. Automatic discovery prefers `draft-sep-3676`, then follows the SDK's released-version negotiation. The [matching HTTP server](../server/README.md#one-tool-for-released-clients-and-sep-3676) enables the draft separately.
+
+```ts
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+
+const client = new Client({ name: 'catalog-reader', version: '1.0.0' }, { experimentalTypedResults: true });
+await client.connect(new StreamableHTTPClientTransport(new URL('http://localhost:3000/mcp')));
+try {
+    const tags = await client.callToolValue({ name: 'tags', arguments: { category: 'fruit' } });
+    console.log(tags);
+} finally {
+    await client.close();
+}
+```
+
+Choose one method per invocation. Each executes the tool.
+
+- `callToolValue` returns the validated draft value without envelope metadata and throws `ToolError` for execution failures. Earlier revisions return `structuredContent` when present, otherwise a single text string or the content blocks. A 2025 object such as `{ result: ["apple"] }` stays intact because `result` could be a domain field.
+- `callToolTyped` requires the draft. It returns a validated `TypedToolResult` including `resultSchema`, optional `_meta` and `isError`. It rejects earlier revisions before invoking the tool.
+- `callTool` preserves its existing API. On the draft the client builds a local text block and, on success, sets `structuredContent` to the native value. Earlier servers supply their original presentation.
+
+Draft calls refresh paginated discovery unless you pass a matching `toolDefinition` from the same connection and authorization context. The client pins the definition through input rounds, checks the value against both schemas, and rejects mixed envelopes without retrying. The draft validator uses bundled Ajv with offline MCP references. Pass limits such as `experimentalTypedResults: { maxDepth: 48, maxResultNodes: 100_000 }` to control validation work. Local budget failures raise `ResourceLimitError`. These limits apply after transport decoding.
+
 ## Documentation
 
 - **[Repository README](https://github.com/modelcontextprotocol/typescript-sdk#readme)** — overview, package layout, examples

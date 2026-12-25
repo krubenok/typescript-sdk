@@ -17,13 +17,13 @@ import * as barrel from '../../src/index';
 /** Error classes exported on purpose without a brand. Justify every entry. */
 const UNBRANDED_ALLOWLIST: ReadonlySet<string> = new Set();
 
-function exportedErrorClasses(mod: Record<string, unknown>): Array<[string, Function]> {
+function exportedErrorClasses(mod: Record<string, unknown>): Array<[string, abstract new (...args: never[]) => Error]> {
     return Object.entries(mod)
-        .filter((entry): entry is [string, Function] => {
+        .filter((entry): entry is [string, abstract new (...args: never[]) => Error] => {
             const v = entry[1];
             return typeof v === 'function' && v !== Error && v.prototype instanceof Error;
         })
-        .sort(([a], [b]) => a.localeCompare(b));
+        .toSorted(([a], [b]) => a.localeCompare(b));
 }
 
 describe('error brand conformance (client export surface)', () => {
@@ -81,7 +81,9 @@ describe('error brand conformance (client export surface)', () => {
             IssuerMismatchError: 'mcp.IssuerMismatchError',
             OAuthClientFlowError: 'mcp.OAuthClientFlowError',
             RegistrationRejectedError: 'mcp.RegistrationRejectedError',
+            ResourceLimitError: 'mcp.ResourceLimitError',
             SseError: 'mcp.SseError',
+            ToolError: 'mcp.ToolError',
             UnauthorizedError: 'mcp.UnauthorizedError'
         });
     });
@@ -100,7 +102,7 @@ describe('error brand conformance (client export surface)', () => {
 
     it('core re-exported error classes are exactly the set pinned in errorSurfacePins.test.ts', () => {
         const coreExported = classes.map(([name]) => name).filter(name => CORE_PINNED.has(name));
-        expect(coreExported).toEqual([...CORE_PINNED].sort((a, b) => a.localeCompare(b)));
+        expect(coreExported).toEqual([...CORE_PINNED].toSorted((a, b) => a.localeCompare(b)));
     });
 
     it('the OAuth flow family and UnauthorizedError match across module copies', async () => {

@@ -1,0 +1,103 @@
+import { Client, StreamableHTTPClientTransport, ToolError } from '@modelcontextprotocol/client';
+import { isJsonContentType } from '@modelcontextprotocol/core-internal';
+import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import { z } from 'zod/v4';
+
+async function connect(enabled: boolean, legacy = false, rewrite?: (method: string, result: Record<string, unknown>) => void) {
+    const calls = vi.fn();
+    const endpoint = createMcpHandler(
+        () => {
+            const server = new McpServer({ name: 'example', version: '1' });
+            server.registerValueTool('rows', { outputSchema: z.array(z.number()) }, () => {
+                calls();
+                return [1, 2];
+            });
+            server.registerTool('info', { outputSchema: z.boolean() }, () => ({
+                content: [{ type: 'text', text: 'no' }],
+                structuredContent: false,
+                _meta: { private: 'secret' }
+            }));
+            server.registerValueTool('broken', { outputSchema: z.null() }, () => {
+                calls();
+                throw new Error('Invalid id');
+            });
+            return server;
+        },
+        { experimentalTypedResults: enabled }
+    );
+    const client = new Client(
+        { name: 'test', version: '1' },
+        { experimentalTypedResults: true, ...(legacy ? { versionNegotiation: { mode: 'legacy' as const } } : {}) }
+    );
+    const transport = new StreamableHTTPClientTransport(new URL('http://localhost/mcp'), {
+        fetch: async (url, init) => {
+            const request = new Request(url, init);
+            const response = await endpoint.fetch(request);
+            if (!rewrite || !isJsonContentType(response.headers.get('content-type'))) return response;
+            const body = (await response.json()) as { result?: Record<string, unknown> };
+            if (body.result) rewrite(request.headers.get('mcp-method') ?? '', body.result);
+            return Response.json(body, { status: response.status, headers: response.headers });
+        }
+    });
+    await client.connect(transport);
+    return {
+        client,
+        calls,
+        close: async () => {
+            await client.close();
+            await endpoint.close();
+        }
+    };
+}
+
+it('negotiates typed HTTP, separates metadata, preserves callTool and never replays failures', async () => {
+    const { client, calls, close } = await connect(true);
+    onTestFinished(close);
+    expect(client.getNegotiatedProtocolVersion()).toBe('draft-sep-3676');
+    await expect(client.callToolValue({ name: 'rows' })).resolves.toEqual([1, 2]);
+    await expect(client.callToolValue({ name: 'info' })).resolves.toBe(false);
+    await expect(client.callToolTyped({ name: 'info' })).resolves.toMatchObject({
+        result: false,
+        resultSchema: { type: 'boolean' },
+        _meta: { private: 'secret' }
+    });
+    await expect(client.callTool({ name: 'info' })).resolves.toMatchObject({
+        structuredContent: false,
+        content: [{ type: 'text', text: 'false' }]
+    });
+    await expect(client.callToolValue({ name: 'broken' })).rejects.toBeInstanceOf(ToolError);
+    expect(calls).toHaveBeenCalledTimes(2);
+});
+
+it.each([false, true])('supports earlier servers (force legacy = %s)', async legacy => {
+    const { client, calls, close } = await connect(false, legacy);
+    onTestFinished(close);
+    expect(client.getNegotiatedProtocolVersion()).toBe(legacy ? '2025-11-25' : '2026-07-28');
+    await expect(client.callToolTyped({ name: 'rows' })).rejects.toThrow('not negotiated');
+    await expect(client.callToolValue({ name: 'rows' })).resolves.toEqual(legacy ? { result: [1, 2] } : [1, 2]);
+    expect(calls).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+    { resultSchema: { type: 'string' } },
+    { result: 'invalid', resultSchema: { type: 'string' } },
+    { content: [] },
+    { structuredContent: {} }
+])('rejects malformed responses without replaying the call %j', async patch => {
+    const { client, calls, close } = await connect(true, false, (method, reply) => {
+        if (method === 'tools/call') Object.assign(reply, patch);
+    });
+    onTestFinished(close);
+    await expect(client.callToolValue({ name: 'rows' })).rejects.toThrow();
+    expect(calls).toHaveBeenCalledTimes(1);
+});
+
+it('rejects missing draft schemas before dispatch', async () => {
+    const { client, calls, close } = await connect(true, false, (method, reply) => {
+        if (method === 'tools/list') reply.tools = [{ name: 'rows', inputSchema: { type: 'object' } }];
+    });
+    onTestFinished(close);
+    await expect(client.callToolValue({ name: 'rows' })).rejects.toThrow('outputSchema');
+    expect(calls).not.toHaveBeenCalled();
+});

@@ -79,10 +79,14 @@ import {
     SUBSCRIPTION_ID_META_KEY,
     SUPPORTED_MODERN_PROTOCOL_VERSIONS
 } from '@modelcontextprotocol/core-internal';
+import { z } from 'zod/v4';
 
 import type { PriorDiscovery } from './probeClassifier';
 import type { CacheMode, CacheScope, ResponseCacheStore } from './responseCache';
 import { ClientResponseCache, InMemoryResponseCacheStore, MAX_CACHE_TTL_MS } from './responseCache';
+import type { CallToolResult as TypedToolResult } from './typedResults';
+import type { ValidationLimits } from './typedResultTypes';
+import { ToolError, typedRevision } from './typedResultTypes';
 import type { ResolvedVersionNegotiation, VersionNegotiationOptions } from './versionNegotiation';
 import {
     detectProbeEnvironment,
@@ -181,6 +185,9 @@ export function getSupportedElicitationModes(capabilities: ClientCapabilities['e
 }
 
 export type ClientOptions = ProtocolOptions & {
+    /** Opt into draft-sep-3676 discovery, with released revisions as fallbacks. @experimental */
+    experimentalTypedResults?: boolean | ValidationLimits;
+
     /**
      * Capabilities to advertise as being supported by this client.
      */
@@ -555,6 +562,8 @@ export class Client extends Protocol<ClientContext> {
      */
     private readonly _listChangedConfig?: ListChangedHandlers;
     private _enforceStrictCapabilities: boolean;
+    private _lastTypedTool?: { name: string; schema: Record<string, unknown> };
+    private readonly _typedLimits?: ValidationLimits;
     private _versionNegotiation?: VersionNegotiationOptions;
     private _supportedProtocolVersionsOption?: string[];
     private _inputRequiredDriverConfig: ResolvedInputRequiredDriverConfig;
@@ -579,6 +588,7 @@ export class Client extends Protocol<ClientContext> {
      * survive a reconnect.
      */
     private _resetConnectionState(): void {
+        this._lastTypedTool = undefined;
         this._negotiatedProtocolVersion = undefined;
         this._serverCapabilities = undefined;
         this._serverVersion = undefined;
@@ -639,6 +649,15 @@ export class Client extends Protocol<ClientContext> {
         this._enforceStrictCapabilities = options?.enforceStrictCapabilities ?? false;
         this._versionNegotiation = options?.versionNegotiation;
         this._supportedProtocolVersionsOption = options?.supportedProtocolVersions;
+        if (options?.experimentalTypedResults) {
+            this._typedLimits = options.experimentalTypedResults === true ? {} : { ...options.experimentalTypedResults };
+            this._versionNegotiation = { mode: 'auto', ...options.versionNegotiation };
+            const versions = options.supportedProtocolVersions ?? [
+                ...SUPPORTED_MODERN_PROTOCOL_VERSIONS,
+                ...this._supportedProtocolVersions
+            ];
+            this._supportedProtocolVersionsOption = [typedRevision, ...versions.filter(v => v !== typedRevision)];
+        }
         // Multi-round-trip auto-fulfilment driver (2026-07-28): on by default,
         // configurable via ClientOptions.inputRequired.
         this._inputRequiredDriverConfig = resolveInputRequiredDriverConfig(options?.inputRequired);
@@ -2273,6 +2292,76 @@ export class Client extends Protocol<ClientContext> {
         super._onclose();
     }
 
+    private async _toolSendOptions(
+        params: CallToolRequest['params'],
+        options?: CallToolRequestOptions
+    ): Promise<CallToolRequestOptions | undefined> {
+        const mirroringActive = this.getProtocolEra() === 'modern' && detectProbeEnvironment() !== 'browser';
+        if (!mirroringActive) return options;
+        // A custom store's `get()` may reject (the documented store
+        // contract); route that to `onerror` and degrade to sending
+        // without `Mcp-Param-*` headers — same posture as a cold cache —
+        // rather than aborting the call before it reaches the wire.
+        let scan: XMcpHeaderScanResult | undefined;
+        try {
+            scan = await this._resolveXMcpHeaderScan(params.name, options?.toolDefinition);
+        } catch (error) {
+            this._reportStoreError(error);
+        }
+        if (!scan?.valid || scan.declarations.length === 0) return options;
+        const paramHeaders = buildMcpParamHeaders(scan.declarations, params.arguments);
+        return Object.keys(paramHeaders).length === 0 ? options : { ...options, headers: { ...options?.headers, ...paramHeaders } };
+    }
+
+    /**
+     * Return the validated program value without tool metadata. Earlier peers
+     * retain their structured value (including any 2025 object wrapper), or
+     * a single text string or the content blocks when no structured value exists.
+     * @experimental
+     */
+    async callToolValue(params: CallToolRequest['params'], options?: CallToolRequestOptions): Promise<unknown> {
+        if (this._negotiatedProtocolVersion === typedRevision) {
+            const reply = await this.callToolTyped(params, options);
+            if (reply.isError) throw new ToolError(String(reply.result));
+            return reply.result;
+        }
+        const reply = await this.callTool(params, options);
+        if (reply.isError) throw new ToolError(reply.content.find(block => block.type === 'text')?.text ?? 'Tool execution failed');
+        if (reply.structuredContent !== undefined) return reply.structuredContent;
+        const first = reply.content[0];
+        return reply.content.length === 1 && first?.type === 'text' ? first.text : reply.content;
+    }
+
+    /** Return the validated SEP-3676 envelope including metadata. Requires draft negotiation. @experimental */
+    async callToolTyped(params: CallToolRequest['params'], options?: CallToolRequestOptions): Promise<TypedToolResult> {
+        if (this._negotiatedProtocolVersion !== typedRevision)
+            throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'SEP-3676 was not negotiated');
+        params = { ...params };
+        const transport = this.transport;
+        const { prepareResult, parseToolResult, isDeepStrictEqual } = await import('./typedResults');
+        let tool = options?.toolDefinition;
+        if (!tool) {
+            const listing = await this.listTools(undefined, { signal: options?.signal, timeout: options?.timeout, cacheMode: 'refresh' });
+            tool = listing.tools.find(t => t.name === params.name);
+        }
+        if (!tool?.outputSchema || tool.name !== params.name)
+            throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Missing matching tool outputSchema');
+        const last = this._lastTypedTool;
+        const schema =
+            last?.name === tool.name && isDeepStrictEqual(last.schema, tool.outputSchema)
+                ? last.schema
+                : structuredClone(tool.outputSchema);
+        prepareResult(schema, this._typedLimits);
+        const sendOptions = await this._toolSendOptions(params, { ...options, toolDefinition: tool });
+        if (transport !== this.transport || this._negotiatedProtocolVersion !== typedRevision)
+            throw new Error('Connection changed during tool discovery');
+        this._lastTypedTool = { name: tool.name, schema };
+        // Keep the normal transport, cancellation and input-required driver. Never
+        // retry a side effect to recover from an incompatible response.
+        const wire = await this.request({ method: 'tools/call', params }, z.unknown(), sendOptions);
+        return parseToolResult(schema, wire, this._typedLimits);
+    }
+
     /**
      * Calls a tool on the connected server and returns the result. Automatically validates structured output
      * if the tool has an `outputSchema`.
@@ -2332,33 +2421,12 @@ export class Client extends Protocol<ClientContext> {
         // server relaxes the missing-header check. This is a known limitation
         // of running SEP-2243 from a browser; pass `null` for the designated
         // argument or supply `options.toolDefinition` against a relaxed server.
-        const mirroringActive = this.getProtocolEra() === 'modern' && detectProbeEnvironment() !== 'browser';
-        // Mirroring (and output-schema validation below) read the cached
-        // `tools/list` entry directly via `_cache.toolDefinition` /
-        // `_cache.outputValidator`. `callTool` never issues a `tools/list`
-        // itself — the cache is populated by the caller's own
-        // {@linkcode listTools | listTools()} (which now auto-aggregates) and
-        // by the `HEADER_MISMATCH` recovery path below. A cold cache means
-        // the call proceeds without `Mcp-Param-*` headers (the spec's
-        // "client SHOULD send without custom headers" guidance) and without
-        // output-schema validation (the v1.x opportunistic behaviour, kept so
-        // a legacy/stdio `callTool` still issues zero extra requests).
-        const buildSendOptions = async (): Promise<CallToolRequestOptions | undefined> => {
-            if (!mirroringActive) return options;
-            // A custom store's `get()` may reject (the documented store
-            // contract); route that to `onerror` and degrade to sending
-            // without `Mcp-Param-*` headers — same posture as a cold cache —
-            // rather than aborting the call before it reaches the wire.
-            let scan: XMcpHeaderScanResult | undefined;
-            try {
-                scan = await this._resolveXMcpHeaderScan(params.name, options?.toolDefinition);
-            } catch (error) {
-                this._reportStoreError(error);
-            }
-            if (!scan?.valid || scan.declarations.length === 0) return options;
-            const paramHeaders = buildMcpParamHeaders(scan.declarations, params.arguments);
-            return Object.keys(paramHeaders).length === 0 ? options : { ...options, headers: { ...options?.headers, ...paramHeaders } };
-        };
+        if (this._negotiatedProtocolVersion === typedRevision) {
+            const { result, isError, _meta } = await this.callToolTyped(params, options);
+            const content = [{ type: 'text' as const, text: typeof result === 'string' ? result : JSON.stringify(result) }];
+            return { content, ...(_meta && { _meta }), ...(isError ? { isError: true } : { structuredContent: result }) };
+        }
+        const buildSendOptions = () => this._toolSendOptions(params, options);
 
         // SEP-2106: resolve the output validator BEFORE the request so a tool whose outputSchema
         // fails to compile (unsupported `$schema` dialect / invalid pattern / unresolvable `$ref` /
@@ -2398,7 +2466,12 @@ export class Client extends Protocol<ClientContext> {
             // Never on the legacy era; never when the caller supplied
             // `toolDefinition` (their schema is authoritative).
             const isHeaderMismatch = error instanceof ProtocolError && error.code === HEADER_MISMATCH_ERROR_CODE;
-            if (!mirroringActive || !isHeaderMismatch || options?.toolDefinition !== undefined) {
+            if (
+                this.getProtocolEra() !== 'modern' ||
+                detectProbeEnvironment() === 'browser' ||
+                !isHeaderMismatch ||
+                options?.toolDefinition !== undefined
+            ) {
                 throw error;
             }
             // `cacheMode: 'refresh'` so the recovery refetch always reaches
@@ -2499,6 +2572,14 @@ export class Client extends Protocol<ClientContext> {
      * ```
      */
     async listTools(params?: ListToolsRequest['params'], options?: CacheableRequestOptions): Promise<ListToolsResult> {
+        const listing = await this._listTools(params, options);
+        if (this._negotiatedProtocolVersion === typedRevision && listing.tools.some(tool => !tool.outputSchema)) {
+            throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'SEP-3676 requires outputSchema for every tool');
+        }
+        return listing;
+    }
+
+    private async _listTools(params?: ListToolsRequest['params'], options?: CacheableRequestOptions): Promise<ListToolsResult> {
         if (!this._serverCapabilities?.tools && !this._enforceStrictCapabilities) {
             // Respect capability negotiation: server does not support tools
             console.debug('Client.listTools() called but server does not advertise tools capability - returning empty list');

@@ -42,7 +42,7 @@
  * exported from `core/public`.
  */
 import type { SdkError } from '../errors/sdkErrors';
-import { isModernProtocolVersion } from '../shared/protocolEras';
+import { isModernProtocolVersion, TYPED_TOOL_REVISION } from '../shared/protocolEras';
 import type {
     CallToolResult,
     ClientCapabilities,
@@ -60,7 +60,7 @@ import type {
     ResultTypeMap
 } from '../types/types';
 import { rev2025Codec } from './rev2025-11-25/codec';
-import { rev2026Codec } from './rev2026-07-28/codec';
+import { rev2026Codec, typedToolCodec } from './rev2026-07-28/codec';
 
 /** Wire eras with distinct vocabulary. */
 export type WireEra = '2025-11-25' | '2026-07-28';
@@ -301,6 +301,7 @@ export interface WireCodec {
  * revision other than the literal '2026-07-28' must still resolve modern.
  */
 export function codecForVersion(version: string | undefined): WireCodec {
+    if (version === TYPED_TOOL_REVISION) return typedToolCodec;
     return version !== undefined && isModernProtocolVersion(version) ? rev2026Codec : rev2025Codec;
 }
 

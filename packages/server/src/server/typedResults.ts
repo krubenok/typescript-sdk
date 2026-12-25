@@ -5,7 +5,7 @@ import { z } from 'zod/v4';
 import type { Server } from './server';
 
 // Experimental, never inferred from a date or from the presence of outputSchema.
-export const typedRevision = 'draft-sep-3676';
+export { TYPED_TOOL_REVISION as typedRevision } from '@modelcontextprotocol/core-internal';
 
 type Schema = Record<string, unknown>;
 export const typedOutputSchemas = new WeakMap<Server, (name: string) => Schema | undefined>();
