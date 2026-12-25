@@ -34,6 +34,8 @@ export type {
 } from './server/mcp';
 export { McpServer, ResourceTemplate } from './server/mcp';
 export type { TypedToolHandler, TypedToolOptions, TypedToolReply } from './server/typedResults';
+export type { ValidationLimits as TypedResultLimits, TypedToolResult } from '@modelcontextprotocol/core-internal';
+export { ResourceLimitError } from '@modelcontextprotocol/core-internal';
 // Runtime-neutral Bearer authentication for web-standard hosts; the Express
 // middleware in @modelcontextprotocol/express adapts the same core.
 export type { BearerAuthOptions, OAuthTokenVerifier } from './server/middleware/bearerAuth';

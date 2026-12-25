@@ -23,7 +23,7 @@ Optional framework adapters: [`@modelcontextprotocol/express`](https://www.npmjs
 
 ## One tool for released clients and SEP-3676
 
-This branch adds an experimental HTTP option for [SEP-3676](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3676). The adopting revision is unassigned. Only clients explicitly selecting `draft-sep-3676` receive typed results. The option defaults to off.
+This branch adds an experimental HTTP and stdio option for [SEP-3676](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3676). The adopting revision is unassigned. Only clients explicitly selecting `draft-sep-3676` receive typed results. The option defaults to off.
 
 Use `registerValueTool` to return the domain value once. The SDK infers the handler's input and return types from the schemas.
 
@@ -59,7 +59,21 @@ Omit `legacyContent` for plain strings and JSON text for other values. Supply it
 
 **Migrating existing tools.** Keep `registerTool` if you already return `content` and `structuredContent`. Before enabling this option, review every tool with an output schema. The draft exposes its entire structured value to programs and potentially models. Move private UI data into `_meta`. The SDK preserves `_meta` separately and discards the legacy presentation on draft calls. For execution errors, use a safe first text block or throw a safe message. A failed call never triggers a retry on another revision.
 
-Tools without a convertible `outputSchema` remain available to earlier clients only. To migrate a text-only tool, register it with `outputSchema: z.string()` and return the string from a value handler. This HTTP preview requires a high-level `McpServer` factory. The [conformance fixture](test/typed-results/README.md) uses a separate test-only revision tag.
+Tools without a convertible `outputSchema` remain available to earlier clients only. To migrate a text-only tool, register it with `outputSchema: z.string()` and return the string from a value handler. Use the same factory with `serveStdio(factory, { experimentalTypedResults: true })` from `@modelcontextprotocol/server/stdio`. The revision is pinned for the connection. For HTTP the SDK selects the revision per request.
+
+**Dynamic tools and existing catalogs.** Use `registerTypedTool` when the tool definition is already JSON Schema or the server has a more specific schema after execution. The handler receives validated arguments. It can return a value and a per-call schema, include host metadata, or ask for more input before completing.
+
+```ts
+server.registerTypedTool('list_rows', { inputSchema: { type: 'object' }, outputSchema: {} }, () => ({
+    result: [],
+    resultSchema: {
+        type: 'array',
+        items: { type: 'object', properties: { id: { type: 'integer' } }, required: ['id'] }
+    }
+}));
+```
+
+Omit `resultSchema` to reuse the advertised schema or let the SDK narrow an unambiguous root union. The server checks the actual result against both schemas. To set local budgets pass `typedResultLimits` to the `McpServer` constructor. See the [conformance fixtures and coverage map](test/typed-results/README.md) for errors, media, dynamic results and input rounds.
 
 ## Documentation
 

@@ -165,3 +165,13 @@ it('preserves all JSON keys, rejects non-JSON values and supports recursive loca
     for (const bad of [undefined, NaN, Infinity, 1n, () => false, new Date()])
         expect(() => readResult({}, { result: bad, resultSchema: {} })).toThrow();
 });
+
+it('rejects conflicting IDs inside otherwise anonymous documents', () => {
+    const nested = { $id: 'urn:example:nested', type: 'number' };
+    const definition = { $defs: { value: nested } };
+    expect(() => readResult(definition, { result: 1, resultSchema: { $defs: { other: { ...nested, type: 'string' } } } })).toThrow(
+        'Conflicting schema identifier'
+    );
+    expect(() => readResult(definition, { result: 1, resultSchema: { $defs: { other: nested } } })).not.toThrow();
+    expect(() => prepareResult({ $id: 'URN:MCP:audio' })).toThrow('Conflicting schema identifier');
+});

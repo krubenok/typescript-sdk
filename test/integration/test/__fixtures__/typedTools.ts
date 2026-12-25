@@ -1,4 +1,4 @@
-import { McpServer, inputRequired } from '@modelcontextprotocol/server';
+import { inputRequired, McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod/v4';
 
 const ref = (name: string) => ({ $ref: 'urn:mcp:' + name });

@@ -347,8 +347,8 @@ export const typedToolCodec: WireCodec = {
         ) {
             return { kind: 'invalid', error: new SdkError(SdkErrorCode.InvalidResult, 'Invalid SEP-3676 result', { method }) };
         }
-        const lifted = { ...raw };
-        delete lifted['resultType'];
-        return { kind: 'complete', result: lifted as Result };
+        // This opt-in method returns the validated envelope to the host.
+        // Keep the discriminator on it. The program API unwraps just the value.
+        return { kind: 'complete', result: raw as Result };
     }
 };

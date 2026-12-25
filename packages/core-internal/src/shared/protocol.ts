@@ -837,7 +837,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
         const requestHandlerAbortControllers = this._requestHandlerAbortControllers;
         this._requestHandlerAbortControllers = new Map();
 
-        const error = new SdkError(SdkErrorCode.ConnectionClosed, 'Connection closed');
+        const error = this._transport?.closeReason ?? new SdkError(SdkErrorCode.ConnectionClosed, 'Connection closed');
 
         this._transport = undefined;
 

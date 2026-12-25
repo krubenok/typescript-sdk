@@ -105,13 +105,12 @@ export { fromJsonSchema } from './fromJsonSchema';
 // auto-fulfilment knobs (ClientOptions.inputRequired) and the manual-mode
 // schema wrapper for callers that opt out of auto-fulfilment per call.
 export type { InputRequiredOptions } from '@modelcontextprotocol/core-internal';
+export type { ValidationLimits as TypedResultLimits, TypedToolResult } from '@modelcontextprotocol/core-internal';
 export { withInputRequired } from '@modelcontextprotocol/core-internal';
-
 // Explicit opt-in to eager wire-schema construction, for platforms that bill
 // request CPU but not module evaluation (isolate-based edge/serverless
 // runtimes). The package's workerd build calls it automatically at module
 // scope; other builds stay lazy unless the application calls it itself.
-export type { ValidationLimits as TypedResultLimits, TypedToolResult } from '@modelcontextprotocol/core-internal';
 export { preloadSchemas } from '@modelcontextprotocol/core-internal';
 export { ResourceLimitError, ToolError } from '@modelcontextprotocol/core-internal';
 // re-export curated public API from core

@@ -1,8 +1,8 @@
-import { AudioContentSchema, EmbeddedResourceSchema, ImageContentSchema, ResourceLinkSchema, TextContentSchema } from '../types/schemas';
-import type { ContentBlock } from '../types/types';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import { z } from 'zod/v4';
 
+import { AudioContentSchema, EmbeddedResourceSchema, ImageContentSchema, ResourceLinkSchema, TextContentSchema } from '../types/schemas';
+import type { ContentBlock } from '../types/types';
 import type { ValidationLimits } from './typedResultTypes';
 import { ResourceLimitError, ToolError } from './typedResultTypes';
 
@@ -47,6 +47,7 @@ const builtins = {
 // Keep a reference to the validated objects, never a list of paths inferred
 // from domain field names. Refs and tuples can reach blocks at any depth.
 const blocks = new WeakSet<object>();
+const ignoreUntrustedMarker = () => true;
 const blockSchema = z.discriminatedUnion('type', [
     TextContentSchema,
     ImageContentSchema,
@@ -86,17 +87,15 @@ function registry(context: 'input' | 'result', maximum: number) {
     // Only our preloaded definitions can tag an instance as an MCP block.
     // A schema supplied by a peer cannot opt in by copying the keyword.
     const trusted = new WeakSet<object>();
+    const validateBlock = (value: unknown) => {
+        if (!object(value) || !blockSchema.safeParse(value).success) return false;
+        if (context === 'result') blocks.add(value);
+        return true;
+    };
     ajv.addKeyword({
         keyword: 'mcpContentBlock',
         post: true,
-        compile: (_flag: unknown, parent: object) => {
-            if (!trusted.has(parent)) return () => true;
-            return (value: unknown) => {
-                if (!object(value) || !blockSchema.safeParse(value).success) return false;
-                if (context === 'result') blocks.add(value);
-                return true;
-            };
-        }
+        compile: (_flag: unknown, parent: object) => (trusted.has(parent) ? validateBlock : ignoreUntrustedMarker)
     });
     const content = (type: z.ZodType) => {
         const base = z.toJSONSchema(type, { unrepresentable: 'any', io: 'input' });
@@ -126,7 +125,7 @@ export function deliver(value: unknown, attachments?: ContentBlock[]): unknown {
         let copy: unknown[] | undefined;
         for (let i = 0; i < value.length; i++) {
             const clean = deliver(value[i], attachments);
-            if (clean !== value[i]) (copy ??= value.slice())[i] = clean;
+            if (clean !== value[i]) (copy ??= [...value])[i] = clean;
         }
         return copy ?? value;
     }
@@ -252,9 +251,9 @@ const subs = new Set([
 ]);
 const reserved = new Set([...Object.keys(builtins), 'content-block'].map(name => 'urn:mcp:' + name));
 
-function inspect(doc: Schema, limits: ValidationLimits, ajv?: Ajv2020): void {
+function inspect(doc: Schema, limits: ValidationLimits, ajv?: Ajv2020): Map<string, Schema> {
     const max = limit(limits.maxPatternChars, 1024);
-    const ids = new Set<string>();
+    const ids = new Map<string, Schema>();
     const pattern = (value: string) => {
         if (value.length > max) throw new ResourceLimitError('pattern length', max);
     };
@@ -269,8 +268,8 @@ function inspect(doc: Schema, limits: ValidationLimits, ajv?: Ajv2020): void {
             throw new Error('Expected JSON Schema 2020-12');
         if (typeof node.$id === 'string') {
             const id = URL.canParse(node.$id, base) ? new URL(node.$id, base).href.replace(/#$/u, '') : node.$id;
-            if (reserved.has(id) || ids.has(id)) throw new Error('Conflicting schema identifier');
-            ids.add(id);
+            if (reserved.has(id.replace(/^urn:mcp:/iu, 'urn:mcp:')) || ids.has(id)) throw new Error('Conflicting schema identifier');
+            ids.set(id, node);
             base = id;
         }
         if (ajv && typeof node.$ref === 'string') {
@@ -289,6 +288,7 @@ function inspect(doc: Schema, limits: ValidationLimits, ajv?: Ajv2020): void {
         }
     }
     visit(doc);
+    return ids;
 }
 
 // No remote loader. Only the tool's own absolute discovery ID can cross
@@ -297,6 +297,14 @@ function compile(definition: Schema, advertised?: Schema, context: 'input' | 're
     if (definition.$ref === '#' || definition.$ref === '' || (definition.$ref === definition.$id && definition.$ref !== undefined))
         throw new Error('Invalid tool value: self reference');
     const { ajv, reset } = registry(context, limit(limits.maxPatternInputChars, 1024 * 1024));
+    // Unnamed documents still contain independently identified resources.
+    // Reject rebinding an ID even if the affected definition is never reached.
+    if (advertised) {
+        const pinned = inspect(advertised, limits);
+        for (const [id, binding] of inspect(definition, limits)) {
+            if (pinned.has(id) && !isDeepStrictEqual(pinned.get(id), binding)) throw new Error('Conflicting schema identifier');
+        }
+    }
     if (advertised && typeof advertised.$id === 'string' && URL.canParse(advertised.$id)) ajv.addSchema(advertised);
     if (typeof definition.$id === 'string' && definition.$id === advertised?.$id) throw new Error('Conflicting schema identifier');
     ajv.addSchema(definition);
@@ -322,6 +330,8 @@ export function prepareInput(input: Schema, limits: ValidationLimits = {}) {
 export function resultSchemaFor(output: Schema, value: unknown, limits: ValidationLimits = {}): Schema {
     const key = Array.isArray(output.oneOf) ? 'oneOf' : 'anyOf';
     const union = output[key];
+    // Do not turn narrowing (a SHOULD) into unbounded compilation work.
+    // A unique branch of a named schema can be addressed by JSON Pointer.
     if (!Array.isArray(union) || union.length > 64) return output;
     const matches: Schema[] = [];
     for (const [i, branch] of union.entries()) {
@@ -332,7 +342,7 @@ export function resultSchemaFor(output: Schema, value: unknown, limits: Validati
             : { ...(output.$defs ? { $defs: output.$defs } : {}), ...branch };
         try {
             compile(candidate, output, 'result', limits)(value);
-            if (matches.length) return output;
+            if (matches.length > 0) return output;
             matches.push(candidate);
         } catch {
             // A branch with a non-portable document-relative ref cannot

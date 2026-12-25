@@ -1,10 +1,16 @@
-import { Client, StreamableHTTPClientTransport, ToolError } from '@modelcontextprotocol/client';
+import { Client, InMemoryResponseCacheStore, StreamableHTTPClientTransport, ToolError } from '@modelcontextprotocol/client';
 import { isJsonContentType } from '@modelcontextprotocol/core-internal';
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod/v4';
 
-async function connect(enabled: boolean, legacy = false, rewrite?: (method: string, result: Record<string, unknown>) => void) {
+async function connect(
+    enabled: boolean,
+    legacy = false,
+    rewrite?: (method: string, result: Record<string, unknown>) => void,
+    responseCacheStore?: InMemoryResponseCacheStore,
+    cachePartition?: string
+) {
     const calls = vi.fn();
     const endpoint = createMcpHandler(
         () => {
@@ -28,7 +34,12 @@ async function connect(enabled: boolean, legacy = false, rewrite?: (method: stri
     );
     const client = new Client(
         { name: 'test', version: '1' },
-        { experimentalTypedResults: true, ...(legacy ? { versionNegotiation: { mode: 'legacy' as const } } : {}) }
+        {
+            experimentalTypedResults: true,
+            responseCacheStore,
+            cachePartition,
+            ...(legacy ? { versionNegotiation: { mode: 'legacy' as const } } : {})
+        }
     );
     const transport = new StreamableHTTPClientTransport(new URL('http://localhost/mcp'), {
         fetch: async (url, init) => {
@@ -58,6 +69,7 @@ it('negotiates typed HTTP, separates metadata, preserves callTool and never repl
     await expect(client.callToolValue({ name: 'rows' })).resolves.toEqual([1, 2]);
     await expect(client.callToolValue({ name: 'info' })).resolves.toBe(false);
     await expect(client.callToolTyped({ name: 'info' })).resolves.toMatchObject({
+        resultType: 'complete',
         result: false,
         resultSchema: { type: 'boolean' },
         _meta: { private: 'secret' }
@@ -139,4 +151,32 @@ it('rejects invalid references before a side effect, including in arguments', as
         await expect(client.callToolValue({ name: 'rows' }, { toolDefinition })).rejects.toThrow();
     }
     expect(calls).not.toHaveBeenCalled();
+});
+
+it('isolates discovery across revisions and authorization contexts even when the same server marks tools public', async () => {
+    const store = new InMemoryResponseCacheStore();
+    const seen: string[] = [];
+    for (const [typed, principal] of [
+        [false, 'released'],
+        [true, 'a'],
+        [true, 'b']
+    ] as const) {
+        const { client, close } = await connect(
+            typed,
+            false,
+            (method, reply) => {
+                if (method !== 'tools/list') return;
+                seen.push(principal);
+                reply.ttlMs = 60_000;
+                reply.cacheScope = 'public';
+                reply.tools = [{ name: principal, inputSchema: { type: 'object' }, outputSchema: { type: 'string' } }];
+            },
+            store,
+            principal
+        );
+        onTestFinished(close);
+        const { tools } = await client.listTools();
+        expect(tools.map(tool => tool.name)).toEqual([principal]);
+    }
+    expect(seen).toEqual(['released', 'a', 'b']);
 });

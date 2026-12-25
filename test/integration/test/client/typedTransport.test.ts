@@ -1,8 +1,10 @@
 import path from 'node:path';
+
 import { Client, ResourceLimitError, StreamableHTTPClientTransport, ToolError } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { createMcpHandler } from '@modelcontextprotocol/server';
-import { it, expect, onTestFinished } from 'vitest';
+import { expect, it, onTestFinished } from 'vitest';
+
 import { typedTools } from '../__fixtures__/typedTools';
 
 const nativeImage = { type: 'image', mimeType: 'image/png', data: 'YQ==' };
@@ -33,8 +35,27 @@ it.each([true, false])(
             await expect(client.callToolValue({ name: 'typed_pause' })).resolves.toBe(42);
         }
     },
-    30000
+    30_000
 );
+
+it('propagates an exceeded stdio buffer budget to the pending tool call', async () => {
+    const client = new Client({ name: 'stdio', version: '1' }, { experimentalTypedResults: true });
+    onTestFinished(() => client.close());
+    await client.connect(
+        new StdioClientTransport({
+            command: process.execPath,
+            args: ['--import', 'tsx', 'typedServer.ts', '--stdio'],
+            cwd: path.resolve(__dirname, '../__fixtures__'),
+            maxBufferSize: 16 * 1024
+        })
+    );
+    const { tools } = await client.listTools();
+    const toolDefinition = tools.find(tool => tool.name === 'typed_media')!;
+    const image = { ...nativeImage, data: 'YWFh'.repeat(5000) };
+    await expect(client.callToolValue({ name: toolDefinition.name, arguments: { image } }, { toolDefinition })).rejects.toBeInstanceOf(
+        ResourceLimitError
+    );
+}, 30_000);
 
 async function connect(serverLimit?: number, clientLimit?: number) {
     const endpoint = createMcpHandler(() => typedTools(serverLimit), { experimentalTypedResults: true });
@@ -109,3 +130,37 @@ it.each(['application/json', 'text/event-stream'])('rejects oversized %s promptl
     await expect(client.callToolValue(lookup, { timeout: 2500 })).rejects.toBeInstanceOf(ResourceLimitError);
     expect(calls).toBe(1);
 });
+
+it('rejects an in-band revision switch once stdio is pinned to a tool operation', async () => {
+    const transport = new StdioClientTransport({
+        command: process.execPath,
+        args: ['--import', 'tsx', 'typedServer.ts', '--stdio'],
+        cwd: path.resolve(__dirname, '../__fixtures__')
+    });
+    onTestFinished(() => transport.close());
+    await transport.start();
+    const request = async (id: number, version: string) => {
+        const reply = Promise.withResolvers<unknown>();
+        transport.onmessage = message => {
+            if ('id' in message && message.id === id) reply.resolve(message);
+        };
+        transport.onerror = reply.reject;
+        await transport.send({
+            jsonrpc: '2.0',
+            id,
+            method: 'tools/call',
+            params: {
+                name: 'typed_notify',
+                _meta: {
+                    'io.modelcontextprotocol/protocolVersion': version,
+                    'io.modelcontextprotocol/clientCapabilities': {},
+                    'io.modelcontextprotocol/clientInfo': { name: 'test', version: '1' }
+                }
+            }
+        });
+        return reply.promise;
+    };
+    await expect(request(1, 'draft-sep-3676')).resolves.toMatchObject({ result: { result: null } });
+    await expect(request(2, '2026-07-28')).resolves.toMatchObject({ error: { code: -32_022 } });
+    await expect(request(3, 'draft-sep-3676')).resolves.toMatchObject({ result: { result: null } });
+}, 20_000);

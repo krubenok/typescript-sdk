@@ -1,49 +1,55 @@
-# SEP-3676 unified typed tool results prototype
+# SEP-3676 reference implementation
 
-For one HTTP endpoint serving existing and draft clients, see the [SDK migration example](../../README.md#one-tool-for-released-clients-and-sep-3676).
+This branch implements the [proposal under review](https://github.com/krubenok/modelcontextprotocol/blob/ebe4380dec4d26226627a25a6666dd9fc0134c7a/seps/3676-unified-typed-tool-results.md). The adopting revision has no assigned date. Both sides must opt in to `draft-sep-3676`. With the option off, an empty schema and a server's tool names have no effect on revision selection.
 
-This runnable [draft SEP](https://github.com/krubenok/modelcontextprotocol/blob/sep/unified-typed-tool-results/seps/3676-unified-typed-tool-results.md) experiment uses the SDK's Web Standard HTTP transport, with explicit handlers and a small consumer in place of the published tool codecs. The conformance fork currently calls 2026-07-28 its draft. The loopback fixture uses that tag solely to exercise the proposal. Do not advertise these results to existing peers.
+Start with the [server migration example](../../README.md#one-tool-for-released-clients-and-sep-3676) and [client methods](../../../client/README.md#calling-tools-across-protocol-versions). The [tool catalog](../../../../test/integration/test/__fixtures__/typedTools.ts), [server](../../../../test/integration/test/__fixtures__/typedServer.ts) and [client](../../../../test/integration/test/__fixtures__/typedClient.ts) import the SDK's public packages. The fixtures supply data and report application-visible outcomes. The packages implement negotiation, framing, discovery, continuations, validation and delivery.
 
-From the SDK root with Node 24 and pnpm 10.26.1, run the tests and start the loopback fixture.
+## Run against the conformance fork
+
+Use Node 24 and pnpm 10.26.1. In the SDK checkout on `sep/unified-typed-tool-results`, run the following commands. Leave the loopback server running.
 
 ```sh
 pnpm install --frozen-lockfile
-cd packages/server
-pnpm exec vitest run test/typed-results
-pnpm exec tsx test/typed-results/start.ts
+pnpm --filter @modelcontextprotocol/core --filter @modelcontextprotocol/client --filter @modelcontextprotocol/server build
+(cd packages/core-internal && pnpm exec vitest run test/validators/typedResults.test.ts)
+(cd packages/client && pnpm exec vitest run test/client/responseLimit.test.ts)
+(cd packages/server && pnpm exec vitest run test/typed-results)
+(cd test/integration && pnpm exec vitest run test/client/typedResults.test.ts test/client/typedTransport.test.ts)
+node_modules/.bin/tsx test/integration/test/__fixtures__/typedServer.ts
 ```
 
-In the [matching conformance checkout](https://github.com/krubenok/conformance/tree/sep/unified-typed-tool-results), run the existing CLI in another terminal.
+In a second terminal use the [conformance fork](https://github.com/krubenok/conformance/tree/sep/unified-typed-tool-results) on the same branch name. Adjust `sdk` to your checkout. The runner's `draft` switch selects these scenarios. Only these scenarios send the experimental revision in the HTTP header and request metadata.
 
 ```sh
+sdk="$(cd ../typescript-sdk && pwd)"
 npm ci
 npm run build
 node dist/index.js server --url http://127.0.0.1:4317/mcp --scenario typed-results --spec-version draft
-sdk=../typescript-sdk
-node dist/index.js client --command "$sdk/node_modules/.bin/tsx --tsconfig $sdk/packages/server/tsconfig.json $sdk/packages/server/test/typed-results/probe.ts" --scenario typed-results-client --spec-version draft
+node dist/index.js client --command "$sdk/node_modules/.bin/tsx $sdk/test/integration/test/__fixtures__/typedClient.ts" --scenario typed-results-client --spec-version draft
 ```
 
-Set `sdk` to your SDK checkout if the repositories are in different directories. The server scenario exercises a union branch reference, an explicit null, an empty query with integer ID columns, an image echo and both error channels. The client scenario observes discovery, checks both schemas independently, attempts registry shadowing and counts calls to detect retries.
+Each direction has 18 SEP checks and one wire-schema check. The [requirement manifest](https://github.com/krubenok/conformance/blob/sep/unified-typed-tool-results/src/seps/sep-3676.yaml) explains the individual checks, the union narrowing recommendation and the six areas where tests on one protocol exchange cannot establish compliance.
 
-Use `callValue` for native program values or `callRaw` for the runtime schema as well. Each invocation fetches a fresh definition, pins a private copy across input rounds and discards it on completion. The request function scopes a single cached discovery snapshot. A changed schema or tool replaces it. Each live schema object retains its own compiled validator and at most one runtime validator. Runtime identifiers are isolated from discovery and other calls. Use `prepareResult` to compile a discovered schema before first use. A string execution failure raises `ToolError`. A protocol failure remains a transport error. The prototype checks the draft version on the request and keeps the released codecs and deprecated sampling shape unchanged. Tasks and sampling replay are excluded.
+## Requirement coverage
 
-The offline registry derives its five definitions from SDK content schemas. JSON size, depth, page and continuation limits bound prototype workloads. Run only against trusted test peers. Production integration still needs a designated revision, hardened schema compilation and regular expression limits, and host-specific media handling.
+The table abbreviates check IDs by dropping `sep-3676-`. The SDK tests below also cover behavior outside the two draft HTTP scenarios.
 
-## Delivery and OpenCode evaluation
+| Requirement                                | SDK implementation and tests                                                                                                                                                                                                                                                                                                                 | Conformance checks                                                                                                                                                 |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Revision selection and discovery           | HTTP per-request selection, stdio connection pinning, discovery across pages and rejection of missing output schemas. The compatibility tests serve 2025-11-25, 2026-07-28 and the proposal with one registration.                                                                                                                           | `revision`, `discovery`, `dialect`, `client-fetch`, `client-version`                                                                                               |
+| Fixed, nullable, union and dynamic success | `registerValueTool` infers fixed types. `registerTypedTool` accepts JSON Schema and an optional runtime schema. The SDK checks the instance against both, reusing one validator for identical schemas. It tries to narrow an unambiguous root union of at most 64 branches and can retain the full union when safe narrowing is unavailable. | `lookup`, `narrow`, `notify`, `log`, `query`, `record`, `empty`, `client-value`, `client-log`, `client-inline`, `client-dynamic`, `client-envelope`, `client-both` |
+| Input rounds and changes to discovery      | The client snapshots a definition before sending. It reuses it through input rounds, refreshes for the next call and bypasses shared discovery storage on the draft. It never replays a side effect to fix invalid results.                                                                                                                  | `pause`, `client-pin`, `client-refresh`, `client-once`                                                                                                             |
+| Offline validation and media               | The bundled JSON Schema 2020-12 validator preloads all five MCP identifiers. It isolates schema documents, checks nested bindings and unused references, and rejects conflicting IDs, registry shadowing and unresolved targets. Audience restrictions apply to MCP results. Input blocks and domain records retain their own fields.        | `media`, `mixed`, `input-media`, `input-mixed`, `client-media`, `client-audience`, `client-isolation`, `client-offline`, `client-registry`                         |
+| Errors                                     | Rejected arguments and execution failures produce a string and the exact string schema. Program callers catch `ToolError`. An unknown tool at the server produces JSON-RPC `-32602`. Other protocol, transport and local policy exceptions remain separate.                                                                                  | `execution-error`, `argument-error`, `unknown`, `client-error`, `client-bad-error`                                                                                 |
 
-The `typed_log` fixture returns the SEP’s two-line build log as a successful string. Both conformance scenarios check that the newline survives and that the result is a string, even when the text describes a failed build. A direct chat host can pass the decoded string to the model without calling `JSON.stringify` a second time. The harness does not inspect host rendering.
+### Review alongside the wire checks
 
-The [PTC-Bench replay](https://github.com/krubenok/harbor/tree/1a1f8efbcaa2737d80d8251a818e05643dfdc0aa/induction/sep3676/ptc) pins [0752547](https://github.com/krubenok/typescript-sdk/commit/0752547), before the log fixture was added. [OpenCode](https://github.com/krubenok/opencode/blob/818a73471664b3724f550ca3d6cee4e5941e6262/packages/core/src/mcp/sep3676.ts) bundles the validator from `contract.ts` and uses its own HTTP adapter with the experimental `draft-sep-3676` tag. Its persistent Code Mode returns the native value by default. The optional `{ withSchema: true }` argument is handled locally by OpenCode. It does not change the MCP request. The evaluation servers are Python simulators. The TypeScript loopback client and server above are tested separately by conformance.
+- [Shared validation tests](../../../core-internal/test/validators/typedResults.test.ts) cover recursion, schema budgets, offline references, JSON values, domain fields and MCP metadata. [Client transport tests](../../../client/test/client/responseLimit.test.ts) cover streamed UTF-8 and individual SSE events. [Server migration tests](compatibility.test.ts) cover the two earlier encodings and disabled drafts.
+- [Client integration](../../../../test/integration/test/client/typedResults.test.ts) covers discovery, cache isolation across principals and revisions, and pre-dispatch checks. [Transport integration](../../../../test/integration/test/client/typedTransport.test.ts) covers real stdio, HTTP, nested attachments, local resource failures and the protocol error channel. Applications generating stubs should invalidate them when listings or credentials change. Never reuse a supplied definition across those boundaries.
+- A host can obtain the validated envelope with `callToolTyped` for trusted UI code. Pass only the value from `callToolValue` to programs. For rendering, `callTool` presents decoded strings and replaces schema-identified media with attachment references in the text. Leave `_meta` out of model context. The host must authorize each URI, attachment and action independently, limit what a program emits, and keep secrets out of error messages. An authorized iframe receives UI state through [ext-apps](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/draft/apps.mdx).
+- The validation defaults bound depth (64), nodes per schema or envelope (10,000), characters (4,000,000), pattern length (1,024) and cumulative pattern input per validation (1,048,576). The result has separate optional `maxResultNodes`, `maxResultChars` and `maxMediaBytes` budgets. HTTP has a configurable response limit and stdio a configurable buffer. Hosts control model context independently. These budgets cannot preempt a single expensive JavaScript regular expression or cap all compilation time. Ajv requires dynamic code generation. For untrusted catalogs use isolation and an external deadline where appropriate.
+- Task-augmented calls, deprecated sampling replay and a server formatting preference are outside this SEP. Earlier protocol revisions retain their existing tool and sampling formats.
 
-## Local limits
+## End-to-end evidence
 
-The HTTP client counts decoded bytes before JSON parsing. Its default is 16 MiB per response, including discovery. Set an independent application policy on either side of a call.
-
-```ts
-const request = httpClient(url, { maxResponseBytes: 32 * 1024 * 1024 });
-const value = await callValue(request, 'typed_query', {}, { maxResultNodes: 100_000 });
-```
-
-Pass validation limits to `callValue` (fourth argument), `callRaw` (after the continuation callback), `readResult` (third argument), or `serve` (first argument). By default the SDK checks JSON depth (64, with root at zero), schema nodes (10,000) and schema characters (4,000,000). Configure these with `maxDepth`, `maxSchemaNodes` and `maxSchemaChars`. The advertised schema and the envelope including runtime schema and metadata each get a separate budget. The result shares the depth check and has optional `maxResultNodes` and `maxResultChars` limits. Each value including a container counts once. Characters count string values and object keys in UTF-16 code units.
-
-Local exhaustion throws `ResourceLimitError`. A server that exhausts its own budget reports a server error. Neither side truncates values. The host controls how much of an accepted result enters model context.
+The [SDK replay](https://github.com/krubenok/harbor/tree/sep/3676-toolathlon/induction/sep3676/sdk-ptc) runs OpenCode in persistent Code Mode with the public `Client` and `McpServer` on both sides of the comparison. The [earlier experiment](https://github.com/krubenok/harbor/tree/1a1f8efbcaa2737d80d8251a818e05643dfdc0aa/induction/sep3676/ptc) used a bundled validator and custom transport. The reports keep the results separate. Model task scores measure workflow quality. Use the checks above to verify protocol behavior.

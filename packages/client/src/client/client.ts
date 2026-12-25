@@ -2323,7 +2323,8 @@ export class Client extends Protocol<ClientContext> {
      */
     async callToolValue(params: CallToolRequest['params'], options?: CallToolRequestOptions): Promise<unknown> {
         if (this._negotiatedProtocolVersion === TYPED_TOOL_REVISION) {
-            return (await this.callToolValueWithSchema(params, options)).result;
+            const { result } = await this.callToolValueWithSchema(params, options);
+            return result;
         }
         const reply = await this.callTool(params, options);
         if (reply.isError) throw new ToolError(reply.content.find(block => block.type === 'text')?.text ?? 'Tool execution failed');
@@ -2357,7 +2358,7 @@ export class Client extends Protocol<ClientContext> {
         let tool = options?.toolDefinition === undefined ? undefined : structuredClone(options.toolDefinition);
         const { prepareInput, prepareResult, parseToolResult, isDeepStrictEqual } = await loadTypedResults();
         if (!tool) {
-            const listing = await this.listTools(undefined, { signal: options?.signal, timeout: options?.timeout, cacheMode: 'refresh' });
+            const listing = await this.listTools(undefined, { signal: options?.signal, timeout: options?.timeout });
             tool = listing.tools.find(t => t.name === params.name);
         }
         if (!tool?.outputSchema || tool.name !== params.name)
@@ -2581,6 +2582,10 @@ export class Client extends Protocol<ClientContext> {
      * Returns an empty list if the server does not advertise tools capability
      * (or throws if {@linkcode ClientOptions.enforceStrictCapabilities} is enabled).
      *
+     * On the experimental SEP-3676 revision discovery bypasses the generic
+     * response store, including public entries from other revisions. Supply a
+     * matching toolDefinition to reuse an already discovered definition.
+     *
      * @example
      * ```ts source="./client.examples.ts#Client_listTools_pagination"
      * // No cursor → all pages aggregated for you.
@@ -2592,8 +2597,13 @@ export class Client extends Protocol<ClientContext> {
      * ```
      */
     async listTools(params?: ListToolsRequest['params'], options?: CacheableRequestOptions): Promise<ListToolsResult> {
-        const listing = await this._listTools(params, options);
-        if (this._negotiatedProtocolVersion === TYPED_TOOL_REVISION && listing.tools.some(tool => !tool.outputSchema)) {
+        // The generic response store can share public entries across
+        // principals and revisions. Never import or publish a draft tool
+        // through that store. The per-connection validator is keyed by
+        // the complete definition, and the caller can pin a discovered tool.
+        const typed = this._negotiatedProtocolVersion === TYPED_TOOL_REVISION;
+        const listing = await this._listTools(params, typed ? { ...options, cacheMode: 'bypass' } : options);
+        if (typed && listing.tools.some(tool => !tool.outputSchema)) {
             throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'SEP-3676 requires outputSchema for every tool');
         }
         return listing;

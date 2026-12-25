@@ -142,6 +142,9 @@ export interface Transport {
      */
     readonly hasPerRequestStream?: boolean;
 
+    /** Fatal local error that closed the entire channel, if known. */
+    readonly closeReason?: Error | undefined;
+
     /**
      * Callback for when the connection is closed for any reason.
      *
