@@ -49,7 +49,9 @@ import type {
     SubscriptionFilter,
     Tool,
     Transport,
+    TypedToolResult,
     UnsubscribeRequest,
+    ValidationLimits,
     XMcpHeaderScanResult
 } from '@modelcontextprotocol/core-internal';
 import {
@@ -64,6 +66,7 @@ import {
     isSpecType,
     legacyProtocolVersions,
     ListChangedOptionsBaseSchema,
+    loadTypedResults,
     mergeCapabilities,
     modernProtocolVersions,
     parseSchema,
@@ -77,16 +80,15 @@ import {
     SdkErrorCode,
     SERVER_INFO_META_KEY,
     SUBSCRIPTION_ID_META_KEY,
-    SUPPORTED_MODERN_PROTOCOL_VERSIONS
+    SUPPORTED_MODERN_PROTOCOL_VERSIONS,
+    ToolError,
+    TYPED_TOOL_REVISION
 } from '@modelcontextprotocol/core-internal';
 import { z } from 'zod/v4';
 
 import type { PriorDiscovery } from './probeClassifier';
 import type { CacheMode, CacheScope, ResponseCacheStore } from './responseCache';
 import { ClientResponseCache, InMemoryResponseCacheStore, MAX_CACHE_TTL_MS } from './responseCache';
-import type { CallToolResult as TypedToolResult } from './typedResults';
-import type { ValidationLimits } from './typedResultTypes';
-import { ToolError, typedRevision } from './typedResultTypes';
 import type { ResolvedVersionNegotiation, VersionNegotiationOptions } from './versionNegotiation';
 import {
     detectProbeEnvironment,
@@ -562,7 +564,7 @@ export class Client extends Protocol<ClientContext> {
      */
     private readonly _listChangedConfig?: ListChangedHandlers;
     private _enforceStrictCapabilities: boolean;
-    private _lastTypedTool?: { name: string; schema: Record<string, unknown> };
+    private _lastTypedTool?: { name: string; schema: Record<string, unknown>; input: Tool['inputSchema'] };
     private readonly _typedLimits?: ValidationLimits;
     private _versionNegotiation?: VersionNegotiationOptions;
     private _supportedProtocolVersionsOption?: string[];
@@ -656,7 +658,7 @@ export class Client extends Protocol<ClientContext> {
                 ...SUPPORTED_MODERN_PROTOCOL_VERSIONS,
                 ...this._supportedProtocolVersions
             ];
-            this._supportedProtocolVersionsOption = [typedRevision, ...versions.filter(v => v !== typedRevision)];
+            this._supportedProtocolVersionsOption = [TYPED_TOOL_REVISION, ...versions.filter(v => v !== TYPED_TOOL_REVISION)];
         }
         // Multi-round-trip auto-fulfilment driver (2026-07-28): on by default,
         // configurable via ClientOptions.inputRequired.
@@ -2320,10 +2322,8 @@ export class Client extends Protocol<ClientContext> {
      * @experimental
      */
     async callToolValue(params: CallToolRequest['params'], options?: CallToolRequestOptions): Promise<unknown> {
-        if (this._negotiatedProtocolVersion === typedRevision) {
-            const reply = await this.callToolTyped(params, options);
-            if (reply.isError) throw new ToolError(String(reply.result));
-            return reply.result;
+        if (this._negotiatedProtocolVersion === TYPED_TOOL_REVISION) {
+            return (await this.callToolValueWithSchema(params, options)).result;
         }
         const reply = await this.callTool(params, options);
         if (reply.isError) throw new ToolError(reply.content.find(block => block.type === 'text')?.text ?? 'Tool execution failed');
@@ -2332,14 +2332,30 @@ export class Client extends Protocol<ClientContext> {
         return reply.content.length === 1 && first?.type === 'text' ? first.text : reply.content;
     }
 
+    /**
+     * For hosts that need the runtime schema to render a native program value.
+     * Only expose result to the program. This method requires SEP-3676 and
+     * throws ToolError on execution failures, like callToolValue.
+     * @experimental
+     */
+    async callToolValueWithSchema(
+        params: CallToolRequest['params'],
+        options?: CallToolRequestOptions
+    ): Promise<{ result: unknown; resultSchema: TypedToolResult['resultSchema'] }> {
+        const reply = await this.callToolTyped(params, options);
+        if (reply.isError) throw new ToolError(String(reply.result));
+        const { deliver } = await loadTypedResults();
+        return { result: deliver(reply.result), resultSchema: reply.resultSchema };
+    }
+
     /** Return the validated SEP-3676 envelope including metadata. Requires draft negotiation. @experimental */
     async callToolTyped(params: CallToolRequest['params'], options?: CallToolRequestOptions): Promise<TypedToolResult> {
-        if (this._negotiatedProtocolVersion !== typedRevision)
+        if (this._negotiatedProtocolVersion !== TYPED_TOOL_REVISION)
             throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'SEP-3676 was not negotiated');
         params = { ...params };
         const transport = this.transport;
-        const { prepareResult, parseToolResult, isDeepStrictEqual } = await import('./typedResults');
-        let tool = options?.toolDefinition;
+        let tool = options?.toolDefinition === undefined ? undefined : structuredClone(options.toolDefinition);
+        const { prepareInput, prepareResult, parseToolResult, isDeepStrictEqual } = await loadTypedResults();
         if (!tool) {
             const listing = await this.listTools(undefined, { signal: options?.signal, timeout: options?.timeout, cacheMode: 'refresh' });
             tool = listing.tools.find(t => t.name === params.name);
@@ -2347,18 +2363,21 @@ export class Client extends Protocol<ClientContext> {
         if (!tool?.outputSchema || tool.name !== params.name)
             throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Missing matching tool outputSchema');
         const last = this._lastTypedTool;
+        // Resolve input references before dispatch. Actual invalid arguments
+        // remain a tool execution error on the server.
+        if (last?.name !== tool.name || !isDeepStrictEqual(last.input, tool.inputSchema)) prepareInput(tool.inputSchema, this._typedLimits);
         const schema =
             last?.name === tool.name && isDeepStrictEqual(last.schema, tool.outputSchema)
                 ? last.schema
                 : structuredClone(tool.outputSchema);
         prepareResult(schema, this._typedLimits);
         const sendOptions = await this._toolSendOptions(params, { ...options, toolDefinition: tool });
-        if (transport !== this.transport || this._negotiatedProtocolVersion !== typedRevision)
+        if (transport !== this.transport || this._negotiatedProtocolVersion !== TYPED_TOOL_REVISION)
             throw new Error('Connection changed during tool discovery');
-        this._lastTypedTool = { name: tool.name, schema };
+        this._lastTypedTool = { name: tool.name, schema, input: structuredClone(tool.inputSchema) };
         // Keep the normal transport, cancellation and input-required driver. Never
         // retry a side effect to recover from an incompatible response.
-        const wire = await this.request({ method: 'tools/call', params }, z.unknown(), sendOptions);
+        const wire = await this._requestWithSchema({ method: 'tools/call', params }, z.unknown(), sendOptions);
         return parseToolResult(schema, wire, this._typedLimits);
     }
 
@@ -2421,10 +2440,11 @@ export class Client extends Protocol<ClientContext> {
         // server relaxes the missing-header check. This is a known limitation
         // of running SEP-2243 from a browser; pass `null` for the designated
         // argument or supply `options.toolDefinition` against a relaxed server.
-        if (this._negotiatedProtocolVersion === typedRevision) {
+        if (this._negotiatedProtocolVersion === TYPED_TOOL_REVISION) {
             const { result, isError, _meta } = await this.callToolTyped(params, options);
-            const content = [{ type: 'text' as const, text: typeof result === 'string' ? result : JSON.stringify(result) }];
-            return { content, ...(_meta && { _meta }), ...(isError ? { isError: true } : { structuredContent: result }) };
+            const { chatContent, deliver } = await loadTypedResults();
+            const content = chatContent(result);
+            return { content, ...(_meta && { _meta }), ...(isError ? { isError: true } : { structuredContent: deliver(result) }) };
         }
         const buildSendOptions = () => this._toolSendOptions(params, options);
 
@@ -2573,7 +2593,7 @@ export class Client extends Protocol<ClientContext> {
      */
     async listTools(params?: ListToolsRequest['params'], options?: CacheableRequestOptions): Promise<ListToolsResult> {
         const listing = await this._listTools(params, options);
-        if (this._negotiatedProtocolVersion === typedRevision && listing.tools.some(tool => !tool.outputSchema)) {
+        if (this._negotiatedProtocolVersion === TYPED_TOOL_REVISION && listing.tools.some(tool => !tool.outputSchema)) {
             throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'SEP-3676 requires outputSchema for every tool');
         }
         return listing;

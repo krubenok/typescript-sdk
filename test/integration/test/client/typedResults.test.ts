@@ -101,3 +101,42 @@ it('rejects missing draft schemas before dispatch', async () => {
     await expect(client.callToolValue({ name: 'rows' })).rejects.toThrow('outputSchema');
     expect(calls).not.toHaveBeenCalled();
 });
+
+it('keeps rendering schema available without leaking metadata, and blocks generic calls before dispatch', async () => {
+    const { client, calls, close } = await connect(true);
+    onTestFinished(close);
+    await expect(client.callToolValueWithSchema({ name: 'info' })).resolves.toEqual({
+        result: false,
+        resultSchema: { $schema: 'https://json-schema.org/draft/2020-12/schema', type: 'boolean' }
+    });
+    await expect(client.request({ method: 'tools/call', params: { name: 'rows' } })).rejects.toThrow('callToolValue');
+    await expect(client.request({ method: 'tools/call', params: { name: 'rows' } }, z.unknown())).rejects.toThrow('callToolValue');
+    expect(calls).not.toHaveBeenCalled();
+});
+
+it('pins a provided definition before any asynchronous work, then validates a fresh invocation independently', async () => {
+    const { client, calls, close } = await connect(true);
+    onTestFinished(close);
+    const { tools } = await client.listTools();
+    const toolDefinition = tools.find(tool => tool.name === 'rows')!;
+    const pending = client.callToolValue({ name: 'rows' }, { toolDefinition });
+    toolDefinition.outputSchema = { type: 'string' };
+    await expect(pending).resolves.toEqual([1, 2]);
+    await expect(client.callToolValue({ name: 'rows' }, { toolDefinition })).rejects.toThrow('Invalid tool value');
+    expect(calls).toHaveBeenCalledTimes(2);
+});
+
+it('rejects invalid references before a side effect, including in arguments', async () => {
+    const { client, calls, close } = await connect(true);
+    onTestFinished(close);
+    const { tools } = await client.listTools();
+    const rows = tools.find(tool => tool.name === 'rows')!;
+    const bad = { $ref: 'https://example.invalid/schema' };
+    for (const toolDefinition of [
+        { ...rows, outputSchema: bad },
+        { ...rows, inputSchema: { ...rows.inputSchema, properties: { x: bad } } }
+    ]) {
+        await expect(client.callToolValue({ name: 'rows' }, { toolDefinition })).rejects.toThrow();
+    }
+    expect(calls).not.toHaveBeenCalled();
+});

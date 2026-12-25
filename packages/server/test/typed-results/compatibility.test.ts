@@ -3,7 +3,6 @@ import { expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 
 import { createMcpHandler, McpServer } from '../../src';
-import { readResult } from './contract';
 
 const draft = 'draft-sep-3676';
 const released = '2026-07-28';
@@ -117,7 +116,7 @@ it('negotiates discovery and projects one value per request across all three rev
     }
     const rows = typed.result.tools[0];
     if (!rows) throw new Error('Missing typed tool');
-    expect(readResult(rows.outputSchema, c.result).result).toEqual([0, 1]);
+    expect(c.result).toMatchObject({ result: [0, 1], resultSchema: rows.outputSchema });
     expect(calls).toHaveBeenCalledTimes(3);
     expect(format).toHaveBeenCalledTimes(2);
 });

@@ -35,7 +35,8 @@ import type {
     ServerCapabilities,
     ServerContext,
     ToolResultContent,
-    ToolUseContent
+    ToolUseContent,
+    ValidationLimits
 } from '@modelcontextprotocol/core-internal';
 import {
     assertValidCacheHint,
@@ -85,6 +86,9 @@ export type ServerOptions = ProtocolOptions & {
      * every capability you declare.
      */
     capabilities?: ServerCapabilities;
+
+    /** Validation budgets for SEP-3676 invocations. */
+    typedResultLimits?: ValidationLimits;
 
     /**
      * Optional instructions describing how to use the server and its features.
@@ -283,6 +287,7 @@ export class Server extends Protocol<ServerContext> {
         };
         readServerIdentity = server => server._serverInfo;
     }
+    private readonly _typedResultLimits?: ValidationLimits;
     private _capabilities: ServerCapabilities;
     private _instructions?: string;
     private _jsonSchemaValidator: jsonSchemaValidator;
@@ -317,6 +322,7 @@ export class Server extends Protocol<ServerContext> {
         options?: ServerOptions
     ) {
         super(options);
+        this._typedResultLimits = options?.typedResultLimits;
         this._capabilities = options?.capabilities ? { ...options.capabilities } : {};
         this._instructions = options?.instructions;
         this._jsonSchemaValidator = options?.jsonSchemaValidator ?? new DefaultJsonSchemaValidator();
@@ -558,7 +564,9 @@ export class Server extends Protocol<ServerContext> {
                 );
             }
 
-            return schema ? typedResult(validationResult.value, schema) : validationResult.value;
+            return schema
+                ? typedResult(validationResult.value, schema, result.resultSchema, this._typedResultLimits)
+                : validationResult.value;
         };
     }
 

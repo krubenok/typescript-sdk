@@ -33,10 +33,12 @@ import {
     assertValidCacheHint,
     attachCacheHintFallback,
     isInputRequiredResult,
+    loadTypedResults,
     normalizeRawShapeSchema,
     promptArgumentsFromStandardSchema,
     ProtocolError,
     ProtocolErrorCode,
+    ResourceLimitError,
     ResourceNotFoundError,
     scanXMcpHeaderDeclarations,
     standardSchemaToJsonSchema,
@@ -49,7 +51,8 @@ import type * as z from 'zod/v4';
 import { getCompleter, isCompletable } from './completable';
 import type { ServerOptions } from './server';
 import { Server } from './server';
-import { typedOutputSchemas, typedRevision } from './typedResults';
+import type { TypedToolHandler, TypedToolOptions } from './typedResults';
+import { typedOutputSchemas, typedRevision, typedSchema } from './typedResults';
 
 /**
  * High-level MCP server that provides a simpler API for working with resources, tools, and prompts.
@@ -70,6 +73,7 @@ export class McpServer {
      */
     public readonly server: Server;
 
+    private readonly _typedResultLimits?: ServerOptions['typedResultLimits'];
     private _registeredResources: { [uri: string]: RegisteredResource } = {};
     private _registeredResourceTemplates: {
         [name: string]: RegisteredResourceTemplate;
@@ -117,6 +121,7 @@ export class McpServer {
 
     constructor(serverInfo: Implementation, options?: ServerOptions) {
         this.server = new Server(serverInfo, options);
+        this._typedResultLimits = options?.typedResultLimits;
 
         // Per the MCP spec, a server that declares a primitive capability MUST respond to its
         // list method (potentially with an empty result) rather than "Method not found" — even
@@ -226,6 +231,10 @@ export class McpServer {
             }
 
             try {
+                if (this.server.getNegotiatedProtocolVersion() === typedRevision && tool.outputSchemaJson) {
+                    const { prepareResult } = await loadTypedResults();
+                    prepareResult(tool.outputSchemaJson, this._typedResultLimits);
+                }
                 const args = await this.validateToolInput(tool, request.params.arguments, request.params.name);
                 const result = await this.executeToolHandler(tool, args, ctx);
                 await this.validateToolOutput(tool, result, request.params.name);
@@ -241,6 +250,8 @@ export class McpServer {
                 if (error instanceof ProtocolError && error.code === ProtocolErrorCode.UrlElicitationRequired) {
                     throw error; // Return the error to the caller without wrapping in CallToolResult
                 }
+                if (error instanceof ResourceLimitError)
+                    throw new ProtocolError(ProtocolErrorCode.InternalError, 'Server resource limit exceeded');
                 return this.createToolError(error instanceof Error ? error.message : String(error));
             }
         });
@@ -932,6 +943,43 @@ export class McpServer {
         this.sendToolListChanged();
 
         return registeredTool;
+    }
+
+    /**
+     * Register a raw JSON Schema tool with an optional per-call schema.
+     * Return {result} on success or throw a safe execution error. Use
+     * registerValueTool for a Standard Schema handler returning a plain value.
+     * @experimental
+     */
+    registerTypedTool(name: string, config: TypedToolOptions, handler: TypedToolHandler): RegisteredTool {
+        const { inputSchema, outputSchema, legacyContent, ...options } = config;
+        if (inputSchema.type !== 'object') throw new TypeError('Expected object inputSchema');
+        if (!outputSchema || typeof outputSchema !== 'object' || Array.isArray(outputSchema))
+            throw new TypeError('Expected object outputSchema');
+        return this.registerTool(
+            name,
+            {
+                ...options,
+                inputSchema: typedSchema<Record<string, unknown>>(inputSchema, 'input', this._typedResultLimits),
+                outputSchema: typedSchema(outputSchema, 'output', this._typedResultLimits)
+            },
+            async (args, ctx) => {
+                const reply = await handler(args, ctx);
+                if (isInputRequiredResult(reply)) return reply;
+                const { result, resultSchema, _meta } = reply;
+                const typed = this.server.getNegotiatedProtocolVersion() === typedRevision;
+                return {
+                    ...(_meta === undefined ? {} : { _meta }),
+                    structuredContent: result,
+                    ...(typed && resultSchema !== undefined ? { resultSchema } : {}),
+                    content: typed
+                        ? []
+                        : (legacyContent?.(result) ?? [
+                              { type: 'text' as const, text: typeof result === 'string' ? result : JSON.stringify(result) }
+                          ])
+                };
+            }
+        );
     }
 
     /**

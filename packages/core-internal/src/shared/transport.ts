@@ -49,6 +49,10 @@ export function createFetchWithInit(baseFetch: FetchLike = fetch, baseInit?: Req
  * Options for sending a JSON-RPC message.
  */
 export type TransportSendOptions = {
+    /** Reject this specific request when its asynchronous response stream
+     * hits a local limit after send() has resolved. */
+    onResponseError?: (error: Error) => void;
+
     /**
      * If present, `relatedRequestId` is used to indicate to the transport which incoming request to associate this outgoing message with.
      */

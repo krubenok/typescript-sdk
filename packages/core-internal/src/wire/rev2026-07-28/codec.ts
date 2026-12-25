@@ -314,16 +314,31 @@ export function warmWireResultSchemas2026(): void {
     getWireResultSchemas();
 }
 
-// Only the completed tools/call wire vocabulary changes here. Keep the
-// existing input-required driver and metadata checks. Client.callToolTyped
-// applies the JSON budget and validates both schemas against the pinned tool.
+// Preserve the normal driver and metadata on every round, and enforce
+// the adopting revision on every discovery page, including low-level reads.
+// Client.callToolTyped validates both schemas against the pinned definition.
 export const typedToolCodec: WireCodec = {
     ...rev2026Codec,
     decodeResult(method, raw) {
-        if (method !== 'tools/call' || !isPlainObject(raw) || raw.resultType !== 'complete') {
-            return rev2026Codec.decodeResult(method, raw);
-        }
         if (
+            method === 'tools/list' &&
+            isPlainObject(raw) &&
+            Array.isArray(raw.tools) &&
+            raw.tools.some(tool => !isPlainObject(tool) || !isPlainObject(tool.outputSchema))
+        ) {
+            return {
+                kind: 'invalid',
+                error: new SdkError(SdkErrorCode.InvalidResult, 'Missing or invalid SEP-3676 outputSchema', { method })
+            };
+        }
+        if (method !== 'tools/call' || !isPlainObject(raw)) return rev2026Codec.decodeResult(method, raw);
+        if (
+            raw.resultType === 'input_required' &&
+            !['content', 'structuredContent', 'result', 'resultSchema', 'isError'].some(key => key in raw)
+        )
+            return rev2026Codec.decodeResult(method, raw);
+        if (
+            raw.resultType !== 'complete' ||
             !buildSchemas2026().ResultSchema.safeParse(raw).success ||
             !Object.hasOwn(raw, 'result') ||
             !isPlainObject(raw.resultSchema) ||

@@ -1,6 +1,6 @@
 import type { ReadableWritablePair } from 'node:stream/web';
 
-import type { FetchLike, JSONRPCMessage, Transport } from '@modelcontextprotocol/core-internal';
+import type { FetchLike, JSONRPCMessage, Transport, TransportSendOptions } from '@modelcontextprotocol/core-internal';
 import {
     createFetchWithInit,
     encodeMcpParamValue,
@@ -14,9 +14,11 @@ import {
     mediaTypeEssence,
     normalizeHeaders,
     PROTOCOL_VERSION_META_KEY,
+    ResourceLimitError,
     SdkError,
     SdkErrorCode,
-    SdkHttpError
+    SdkHttpError,
+    TYPED_TOOL_REVISION
 } from '@modelcontextprotocol/core-internal';
 import { EventSourceParserStream } from 'eventsource-parser/stream';
 
@@ -35,6 +37,7 @@ import {
 import type { IssuerMismatchError } from './authErrors';
 import { InsufficientScopeError } from './authErrors';
 import { markAuthSeamEscape } from './authSeam';
+import { limitEvents, readResponseText } from './responseLimit';
 
 /** Default cap on step-up re-authorization retries within a single send/stream-open. */
 const DEFAULT_MAX_STEP_UP_RETRIES = 1;
@@ -54,6 +57,10 @@ const DEFAULT_STREAMABLE_HTTP_RECONNECTION_OPTIONS: StreamableHTTPReconnectionOp
  * Options for starting or authenticating an SSE connection
  */
 export interface StartSSEOptions {
+    /** See TransportSendOptions.onResponseError. */
+    onResponseError?: (error: Error) => void;
+    /** Per-event budget of the originating request. */
+    maxResponseBytes?: number;
     /**
      * The resumption token used to continue long-running requests that were interrupted.
      *
@@ -151,6 +158,14 @@ export type ReconnectionScheduler = (reconnect: () => void, delay: number, attem
  * Configuration options for the {@linkcode StreamableHTTPClientTransport}.
  */
 export type StreamableHTTPClientTransportOptions = {
+    /**
+     * Local response byte limit after HTTP decompression. Applies per JSON
+     * response or per SSE event (including framing, with CRLF counted as LF).
+     * Defaults to 16 MiB for draft-sep-3676 and unlimited on earlier revisions.
+     * Exceeding this rejects the request with ResourceLimitError.
+     */
+    maxResponseBytes?: number;
+
     /**
      * An OAuth client provider to use for authentication.
      *
@@ -322,6 +337,19 @@ export class StreamableHTTPClientTransport implements Transport {
     private _sessionId?: string;
     private _reconnectionOptions: StreamableHTTPReconnectionOptions;
     private _protocolVersion?: string;
+    private readonly _maxResponseBytes?: number;
+    private _responseBudget(version: string | null | undefined = this._protocolVersion): number | undefined {
+        return this._maxResponseBytes ?? (version === TYPED_TOOL_REVISION ? 16 * 1024 * 1024 : undefined);
+    }
+
+    private async _readText(response: Response, maximum = this._responseBudget()): Promise<string | null> {
+        try {
+            return maximum === undefined ? await response.text?.() : await readResponseText(response, maximum);
+        } catch (error) {
+            if (error instanceof ResourceLimitError) throw error;
+            return null;
+        }
+    }
     private _onInsufficientScope: 'reauthorize' | 'throw';
     private _maxStepUpRetries: number;
     private _serverRetryMs?: number; // Server-provided retry delay from SSE retry field
@@ -358,6 +386,9 @@ export class StreamableHTTPClientTransport implements Transport {
         this._fetchWithInit = createFetchWithInit(opts?.fetch, opts?.requestInit);
         this._sessionId = opts?.sessionId;
         this._protocolVersion = opts?.protocolVersion;
+        if (opts?.maxResponseBytes !== undefined && (!Number.isSafeInteger(opts.maxResponseBytes) || opts.maxResponseBytes < 0))
+            throw new RangeError('maxResponseBytes must be a non-negative safe integer');
+        this._maxResponseBytes = opts?.maxResponseBytes;
         this._reconnectionOptions = opts?.reconnectionOptions ?? DEFAULT_STREAMABLE_HTTP_RECONNECTION_OPTIONS;
         this._reconnectionScheduler = opts?.reconnectionScheduler;
         this._onInsufficientScope = opts?.onInsufficientScope ?? 'reauthorize';
@@ -573,11 +604,11 @@ export class StreamableHTTPClientTransport implements Transport {
                             // custom onUnauthorized callbacks alike.
                             throw markAuthSeamEscape(error);
                         }
-                        await response.text?.().catch(() => {});
+                        await this._readText(response);
                         // Purposely _not_ awaited, so we don't call onerror twice
                         return this._startOrAuthSse(options, true, stepUpRetries);
                     }
-                    await response.text?.().catch(() => {});
+                    await this._readText(response);
                     if (isAuthRetry) {
                         throw markAuthSeamEscape(
                             new SdkHttpError(SdkErrorCode.ClientHttpAuthentication, 'Server returned 401 after re-authentication', {
@@ -592,7 +623,7 @@ export class StreamableHTTPClientTransport implements Transport {
                 if (response.status === 403) {
                     const { resourceMetadataUrl, scope, error, errorDescription } = extractWWWAuthenticateParams(response);
                     if (error === 'insufficient_scope') {
-                        const text = await response.text?.().catch(() => null);
+                        const text = await this._readText(response);
                         const result = await this._stepUpAuthorize(
                             { scope, resourceMetadataUrl, errorDescription, statusText: response.statusText, text },
                             stepUpRetries
@@ -604,7 +635,7 @@ export class StreamableHTTPClientTransport implements Transport {
                     }
                 }
 
-                await response.text?.().catch(() => {});
+                await this._readText(response);
 
                 // 405 indicates that the server does not offer an SSE stream at GET endpoint
                 // This is an expected case that should not trigger an error
@@ -713,7 +744,8 @@ export class StreamableHTTPClientTransport implements Transport {
             options.onRequestStreamEnd?.();
             return;
         }
-        const { onresumptiontoken, replayMessageId, requestSignal, onRequestStreamEnd } = options;
+        const { onresumptiontoken, replayMessageId, requestSignal, onRequestStreamEnd, onResponseError } = options;
+        const maxResponseBytes = options.maxResponseBytes ?? this._responseBudget();
         // An intentional abort — transport-wide close OR a per-request abort
         // (McpSubscription.close() aborting its `requestSignal`) — must read as
         // a clean shutdown: no misleading "SSE stream disconnected" onerror,
@@ -733,7 +765,7 @@ export class StreamableHTTPClientTransport implements Transport {
             // if something happens reader will throw
             try {
                 // Create a pipeline: binary stream -> text decoder -> SSE parser
-                const reader = stream
+                const reader = (maxResponseBytes === undefined ? stream : limitEvents(stream, maxResponseBytes))
                     .pipeThrough(new TextDecoderStream() as ReadableWritablePair<string, Uint8Array>)
                     .pipeThrough(
                         new EventSourceParserStream({
@@ -795,6 +827,8 @@ export class StreamableHTTPClientTransport implements Transport {
                             onresumptiontoken,
                             replayMessageId,
                             requestSignal,
+                            onResponseError,
+                            maxResponseBytes,
                             onRequestStreamEnd
                         },
                         0
@@ -809,6 +843,12 @@ export class StreamableHTTPClientTransport implements Transport {
                 if (isIntentionalAbort()) {
                     // The reader threw because we aborted it. Not an error; do
                     // not surface onerror, do not reconnect.
+                    return;
+                }
+                if (error instanceof ResourceLimitError) {
+                    onResponseError?.(error);
+                    onRequestStreamEnd?.();
+                    this.onerror?.(error);
                     return;
                 }
                 // Handle stream errors - likely a network disconnect
@@ -828,6 +868,8 @@ export class StreamableHTTPClientTransport implements Transport {
                                 onresumptiontoken,
                                 replayMessageId,
                                 requestSignal,
+                                onResponseError,
+                                maxResponseBytes,
                                 onRequestStreamEnd
                             },
                             0
@@ -918,30 +960,13 @@ export class StreamableHTTPClientTransport implements Transport {
         }
     }
 
-    async send(
-        message: JSONRPCMessage | JSONRPCMessage[],
-        options?: {
-            resumptionToken?: string;
-            onresumptiontoken?: (token: string) => void;
-            requestSignal?: AbortSignal;
-            onRequestStreamEnd?: () => void;
-            headers?: Readonly<Record<string, string>>;
-        }
-    ): Promise<void> {
+    async send(message: JSONRPCMessage | JSONRPCMessage[], options?: TransportSendOptions): Promise<void> {
         return this._send(message, options, false);
     }
 
     private async _send(
         message: JSONRPCMessage | JSONRPCMessage[],
-        options:
-            | {
-                  resumptionToken?: string;
-                  onresumptiontoken?: (token: string) => void;
-                  requestSignal?: AbortSignal;
-                  onRequestStreamEnd?: () => void;
-                  headers?: Readonly<Record<string, string>>;
-              }
-            | undefined,
+        options: TransportSendOptions | undefined,
         isAuthRetry: boolean,
         stepUpRetries = 0
     ): Promise<void> {
@@ -957,13 +982,18 @@ export class StreamableHTTPClientTransport implements Transport {
                 this._startOrAuthSse({
                     resumptionToken,
                     replayMessageId: isJSONRPCRequest(message) ? message.id : undefined,
-                    requestSignal: options?.requestSignal
-                }).catch(error => this.onerror?.(error));
+                    requestSignal: options?.requestSignal,
+                    onResponseError: options?.onResponseError
+                }).catch(error => {
+                    options?.onResponseError?.(error);
+                    this.onerror?.(error);
+                });
                 return;
             }
 
             const headers = await this._commonHeaders();
             this._applyBodyDerivedHeaders(headers, message);
+            const maximum = this._responseBudget(headers.get('mcp-protocol-version') ?? this._protocolVersion);
             // A new session starts "without a session ID attached" (2025-11-25 transports §Session Management).
             const isHandshake = Array.isArray(message) ? message.some(m => isInitializeRequest(m)) : isInitializeRequest(message);
             if (isHandshake) {
@@ -1035,11 +1065,11 @@ export class StreamableHTTPClientTransport implements Transport {
                             // custom onUnauthorized callbacks alike.
                             throw markAuthSeamEscape(error);
                         }
-                        await response.text?.().catch(() => {});
+                        await this._readText(response, maximum);
                         // Purposely _not_ awaited, so we don't call onerror twice
                         return this._send(message, options, true, stepUpRetries);
                     }
-                    await response.text?.().catch(() => {});
+                    await this._readText(response, maximum);
                     if (isAuthRetry) {
                         throw markAuthSeamEscape(
                             new SdkHttpError(SdkErrorCode.ClientHttpAuthentication, 'Server returned 401 after re-authentication', {
@@ -1051,7 +1081,7 @@ export class StreamableHTTPClientTransport implements Transport {
                     throw markAuthSeamEscape(new UnauthorizedError());
                 }
 
-                const text = await response.text?.().catch(() => null);
+                const text = await this._readText(response, maximum);
 
                 if (response.status === 403) {
                     const { resourceMetadataUrl, scope, error, errorDescription } = extractWWWAuthenticateParams(response);
@@ -1107,7 +1137,7 @@ export class StreamableHTTPClientTransport implements Transport {
 
             // If the response is 202 Accepted, there's no body to process
             if (response.status === 202) {
-                await response.text?.().catch(() => {});
+                await this._readText(response, maximum);
                 // if the accepted notification is initialized, we start the SSE stream
                 // if it's supported by the server
                 if (isInitializedNotification(message)) {
@@ -1136,13 +1166,15 @@ export class StreamableHTTPClientTransport implements Transport {
                         {
                             onresumptiontoken,
                             requestSignal: options?.requestSignal,
+                            onResponseError: options?.onResponseError,
+                            maxResponseBytes: maximum,
                             onRequestStreamEnd: options?.onRequestStreamEnd
                         },
                         false
                     );
                 } else if (responseMediaType === 'application/json') {
                     // For non-streaming servers, we might get direct JSON responses
-                    const data = await response.json();
+                    const data = maximum === undefined ? await response.json() : JSON.parse(await readResponseText(response, maximum));
                     const responseMessages = Array.isArray(data)
                         ? data.map(msg => JSONRPCMessageSchema.parse(msg))
                         : [JSONRPCMessageSchema.parse(data)];
@@ -1151,14 +1183,14 @@ export class StreamableHTTPClientTransport implements Transport {
                         this.onmessage?.(msg);
                     }
                 } else {
-                    await response.text?.().catch(() => {});
+                    await this._readText(response, maximum);
                     throw new SdkError(SdkErrorCode.ClientHttpUnexpectedContent, `Unexpected content type: ${contentType}`, {
                         contentType
                     });
                 }
             } else {
                 // No requests in message but got 200 OK - still need to release connection
-                await response.text?.().catch(() => {});
+                await this._readText(response, maximum);
             }
         } catch (error) {
             // Intentional per-request abort BEFORE response headers (the
@@ -1205,7 +1237,7 @@ export class StreamableHTTPClientTransport implements Transport {
             };
 
             const response = await (this._fetch ?? fetch)(this._url, init);
-            await response.text?.().catch(() => {});
+            await this._readText(response);
 
             // We specifically handle 405 as a valid response according to the spec,
             // meaning the server does not support explicit session termination

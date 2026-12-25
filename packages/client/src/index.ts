@@ -111,10 +111,8 @@ export { withInputRequired } from '@modelcontextprotocol/core-internal';
 // request CPU but not module evaluation (isolate-based edge/serverless
 // runtimes). The package's workerd build calls it automatically at module
 // scope; other builds stay lazy unless the application calls it itself.
+export type { ValidationLimits as TypedResultLimits, TypedToolResult } from '@modelcontextprotocol/core-internal';
 export { preloadSchemas } from '@modelcontextprotocol/core-internal';
-
+export { ResourceLimitError, ToolError } from '@modelcontextprotocol/core-internal';
 // re-export curated public API from core
-export type { CallToolResult as TypedToolResult } from './client/typedResults';
-export type { ValidationLimits as TypedResultLimits } from './client/typedResultTypes';
-export { ResourceLimitError, ToolError } from './client/typedResultTypes';
 export * from '@modelcontextprotocol/core-internal/public';

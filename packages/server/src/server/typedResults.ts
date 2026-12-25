@@ -1,26 +1,76 @@
-import type { CallToolResult, Result } from '@modelcontextprotocol/core-internal';
-import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/core-internal';
-import { z } from 'zod/v4';
+import type {
+    CallToolResult,
+    InputRequiredResult,
+    Result,
+    ServerContext,
+    StandardSchemaWithJSON,
+    Tool,
+    ValidationLimits
+} from '@modelcontextprotocol/core-internal';
+import { loadTypedResults, ProtocolError, ProtocolErrorCode, ResourceLimitError } from '@modelcontextprotocol/core-internal';
 
 import type { Server } from './server';
 
-// Experimental, never inferred from a date or from the presence of outputSchema.
 export { TYPED_TOOL_REVISION as typedRevision } from '@modelcontextprotocol/core-internal';
 
 type Schema = Record<string, unknown>;
+
+/** Raw JSON Schema registration for a dynamic tool or an existing tool catalog. */
+export type TypedToolOptions = Pick<Tool, 'inputSchema' | 'title' | 'description' | 'annotations' | 'icons' | '_meta'> & {
+    outputSchema: Schema;
+    legacyContent?: (value: unknown) => CallToolResult['content'];
+};
+
+/** The SDK infers the runtime schema for fixed types and unambiguous unions. */
+export type TypedToolReply = { result: unknown; resultSchema?: Schema; _meta?: CallToolResult['_meta'] } | InputRequiredResult;
+export type TypedToolHandler = (args: Record<string, unknown>, ctx: ServerContext) => TypedToolReply | Promise<TypedToolReply>;
+
 export const typedOutputSchemas = new WeakMap<Server, (name: string) => Schema | undefined>();
 
-const jsonValue = z.json();
+// Reuse normal registration, argument checking and legacy projection. Defer
+// compilation until a tool is used, especially for per-request HTTP factories.
+export function typedSchema<T>(schema: Schema, role: 'input' | 'output', limits?: ValidationLimits): StandardSchemaWithJSON<T, T> {
+    let validate: ((value: unknown) => void) | undefined;
+    return {
+        '~standard': {
+            version: 1,
+            vendor: 'mcp',
+            jsonSchema: { input: () => schema, output: () => schema },
+            async validate(value) {
+                const { prepareInput, readResult } = await loadTypedResults();
+                validate ??=
+                    role === 'input'
+                        ? prepareInput(schema, limits)
+                        : data => readResult(schema, { result: data, resultSchema: schema }, limits);
+                try {
+                    validate(value);
+                    return { value: value as T };
+                } catch (error) {
+                    if (error instanceof ResourceLimitError) throw error;
+                    return { issues: [{ message: role === 'input' ? 'Tool arguments rejected' : 'Invalid tool output' }] };
+                }
+            }
+        }
+    };
+}
 
-// Only completed results reach this point. McpServer already validated the native
-// value with the registered Standard Schema. Repeat that schema for fixed results.
-export function typedResult(value: CallToolResult, schema: Schema): Result {
+export async function typedResult(value: CallToolResult, schema: Schema, runtime: unknown, limits?: ValidationLimits): Promise<Result> {
     const meta = value._meta === undefined ? {} : { _meta: value._meta };
     if (value.isError) {
         const message = value.content.find(block => block.type === 'text')?.text ?? 'Tool execution failed';
         return { ...meta, isError: true, result: message, resultSchema: { type: 'string' } };
     }
-    const parsed = jsonValue.safeParse(value.structuredContent);
-    if (!parsed.success) throw new ProtocolError(ProtocolErrorCode.InternalError, 'Expected a JSON tool result');
-    return { ...meta, result: parsed.data, resultSchema: schema };
+    const { parseToolResult, resultSchemaFor } = await loadTypedResults();
+    try {
+        const result = value.structuredContent;
+        const resultSchema = structuredClone(runtime === undefined ? resultSchemaFor(schema, result, limits) : runtime);
+        // Check the actual wire value too. Standard Schema transformations
+        // and user-supplied runtime schemas cannot bypass the JSON contract.
+        return parseToolResult(schema, { ...meta, result, resultSchema }, limits);
+    } catch (error) {
+        throw new ProtocolError(
+            ProtocolErrorCode.InternalError,
+            error instanceof ResourceLimitError ? 'Server resource limit exceeded' : 'Invalid server result'
+        );
+    }
 }

@@ -417,6 +417,9 @@ export type PromptListChangedNotification = Infer<typeof PromptListChangedNotifi
 export type ToolAnnotations = Infer<typeof ToolAnnotationsSchema>;
 export type ToolExecution = Infer<typeof ToolExecutionSchema>;
 export type Tool = Infer<typeof ToolSchema>;
+/** Discovery and sampling diverge only on revisions adopting SEP-3676. */
+export type TypedTool = Tool & { outputSchema: NonNullable<Tool['outputSchema']> };
+export type SamplingTool = Omit<TypedTool, 'outputSchema'> & { outputSchema?: Tool['outputSchema'] };
 export type ListToolsRequest = Infer<typeof ListToolsRequestSchema>;
 export type ListToolsResult = StripWireOnly<Infer<typeof ListToolsResultSchema>>;
 export type CallToolRequestParams = Infer<typeof CallToolRequestParamsSchema>;

@@ -52,6 +52,7 @@ import { bootstrapOutboundCodec } from '../wire/bootstrap';
 import type { LiftedWireMaterial, WireCodec } from '../wire/codec';
 import { classifiedWireEra, codecForVersion, isSpecNotificationMethod, isSpecRequestMethod, MODERN_WIRE_REVISION } from '../wire/codec';
 import { manualInputRequiredValue, partitionInputResponses } from './inputRequiredEngine';
+import { TYPED_TOOL_REVISION } from './protocolEras';
 import type { Transport, TransportSendOptions } from './transport';
 
 /**
@@ -1267,6 +1268,10 @@ export abstract class Protocol<ContextT extends BaseContext> {
         options?: RequestOptions
     ): Promise<StandardSchemaV1.InferOutput<T>>;
     request(request: Request, schemaOrOptions?: StandardSchemaV1 | RequestOptions, maybeOptions?: RequestOptions): Promise<unknown> {
+        if (this._negotiatedProtocolVersion === TYPED_TOOL_REVISION && request.method === 'tools/call') {
+            // A generic result schema cannot pin a definition before dispatch.
+            return Promise.reject(new TypeError('Use callTool, callToolTyped or callToolValue for SEP-3676'));
+        }
         const codec = this._resolveOutboundCodec(request.method);
         this._assertOutboundRequestInEra(codec, request.method);
         if (isStandardSchema(schemaOrOptions)) {
@@ -1337,8 +1342,8 @@ export abstract class Protocol<ContextT extends BaseContext> {
      * validation instead of the era registry's method-keyed entry.
      *
      * This is the internal implementation used by SDK methods whose result
-     * schema cannot be expressed as a method-keyed registry entry — the one
-     * surviving case is `server.createMessage`, whose result schema depends
+     * schema cannot be expressed as a method-keyed registry entry, including
+     * SEP-3676 and `server.createMessage`, whose result schema depends
      * on the REQUEST params (tools vs no tools) — and by callers passing
      * explicit compatibility schemas. Spec methods are still era-gated here:
      * an explicit schema never smuggles a deleted method onto the wire.
@@ -1556,12 +1561,20 @@ export abstract class Protocol<ContextT extends BaseContext> {
 
             this._setupTimeout(messageId, timeout, options?.maxTotalTimeout, timeoutHandler, options?.resetTimeoutOnProgress ?? false);
 
+            const onResponseError = (error: Error) => {
+                this._progressHandlers.delete(messageId);
+                reject(error);
+            };
             this._transport
-                .send(outbound, { relatedRequestId, resumptionToken, onresumptiontoken, headers, requestSignal: requestAbort?.signal })
-                .catch(error => {
-                    this._progressHandlers.delete(messageId);
-                    reject(error);
-                });
+                .send(outbound, {
+                    relatedRequestId,
+                    resumptionToken,
+                    onresumptiontoken,
+                    headers,
+                    requestSignal: requestAbort?.signal,
+                    onResponseError
+                })
+                .catch(onResponseError);
         }).finally(() => {
             // Per-request cleanup that must run on every exit path. Consolidated
             // here so new exit paths added to the promise body can't forget it.

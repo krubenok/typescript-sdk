@@ -1,6 +1,4 @@
-import { brandedHasInstance, stampErrorBrands } from '@modelcontextprotocol/core-internal';
-
-export { TYPED_TOOL_REVISION as typedRevision } from '@modelcontextprotocol/core-internal';
+import { brandedHasInstance, stampErrorBrands } from '../errors/crossBundleBrand';
 
 abstract class TypedResultError extends Error {
     static override [Symbol.hasInstance](value: unknown): boolean {
@@ -41,7 +39,20 @@ export interface ValidationLimits {
     maxDepth?: number;
     maxSchemaNodes?: number;
     maxSchemaChars?: number;
+    /** Maximum pattern or patternProperties expression length. Defaults to 1024. */
+    maxPatternChars?: number;
+    /** Cumulative characters tested by regular expressions per validation (default 1 MiB). */
+    maxPatternInputChars?: number;
+    /** Optional aggregate decoded image/audio/blob budget per value. */
+    maxMediaBytes?: number;
     // Optional application policy. The result is independent of the schema budget.
     maxResultNodes?: number;
     maxResultChars?: number;
+}
+
+export type { CallToolResult as TypedToolResult } from './typedResults';
+
+// Avoid loading the JSON Schema compiler on released-only connections.
+export function loadTypedResults() {
+    return import('./typedResults');
 }
