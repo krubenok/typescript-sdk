@@ -42,8 +42,8 @@ import { trackToken } from './authEpoch';
 import type { IssuerMismatchError } from './authErrors';
 import { InsufficientScopeError } from './authErrors';
 import { markAuthSeamEscape } from './authSeam';
-import { limitEvents, readResponseText } from './responseLimit';
 import { withDpopFromProvider } from './middleware';
+import { limitEvents, readResponseText } from './responseLimit';
 
 /** Default cap on step-up re-authorization retries within a single send/stream-open. */
 const DEFAULT_MAX_STEP_UP_RETRIES = 1;

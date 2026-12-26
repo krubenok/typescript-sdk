@@ -87,7 +87,11 @@ describe('error brand conformance (server export surface)', () => {
         'UnsupportedProtocolVersionError',
         'UrlElicitationRequiredError'
     ]);
-    const SERVER_LOCAL_BRANDS: Record<string, string> = { EventsError: 'mcp.EventsError', ResourceLimitError: 'mcp.ResourceLimitError', SkillCatalogError: 'mcp.SkillCatalogError' };
+    const SERVER_LOCAL_BRANDS: Record<string, string> = {
+        EventsError: 'mcp.EventsError',
+        ResourceLimitError: 'mcp.ResourceLimitError',
+        SkillCatalogError: 'mcp.SkillCatalogError'
+    };
 
     it('pins every server-local brand string (add new entries here — renames must be deliberate)', () => {
         const brands = Object.fromEntries(

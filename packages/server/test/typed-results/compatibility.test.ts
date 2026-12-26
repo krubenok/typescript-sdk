@@ -8,6 +8,15 @@ const draft = 'draft-sep-3676';
 const released = '2026-07-28';
 const legacy = '2025-11-25';
 
+it('checks value handlers against both the accepted input and the advertised output type', () => {
+    const server = new McpServer({ name: 'types', version: '1' });
+    server.registerValueTool('nullable', { outputSchema: z.string().nullable() }, () => null);
+    // @ts-expect-error undefined cannot be a JSON value, even for an optional schema
+    server.registerValueTool('missing', { outputSchema: z.string().optional() }, () => undefined);
+    // @ts-expect-error a number cannot be passed back through the string validator
+    server.registerValueTool('transform', { outputSchema: z.string().transform(Number) }, () => 42);
+});
+
 function setup(enabled = true) {
     const calls = vi.fn();
     const format = vi.fn((rows: number[]) => [{ type: 'text' as const, text: rows.join(', ') }]);

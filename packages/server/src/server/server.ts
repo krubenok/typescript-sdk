@@ -71,10 +71,10 @@ import {
 import { DefaultJsonSchemaValidator } from '@modelcontextprotocol/server/_shims';
 
 import { coerceEmbeddedInputRequest, LegacyInputRequiredShim, resolveLegacyShimOptions } from './legacyInputRequiredShim';
-import { typedOutputSchemas, typedResult, typedRevision } from './typedResults';
 import { legacyAdvertisedCapabilities } from './modernOnlyExtensions';
 import { defaultInstrumentation } from './openTelemetry';
 import { perRequestClassificationOf } from './perRequestTransport';
+import { typedOutputSchemas, typedResult, typedRevision } from './typedResults';
 
 /**
  * The request methods whose 2026-07-28 result vocabulary includes

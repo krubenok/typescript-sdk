@@ -86,6 +86,7 @@ import {
     ProtocolError,
     ProtocolErrorCode,
     resolveInputRequiredDriverConfig,
+    ResourceLimitError,
     runInputRequiredFlow,
     scanXMcpHeaderDeclarations,
     SdkError,
@@ -98,7 +99,6 @@ import {
     ToolError,
     TYPED_TOOL_REVISION
 } from '@modelcontextprotocol/core-internal';
-import { z } from 'zod/v4';
 
 import { currentEpoch, tokenTrackerOf } from './authEpoch';
 import type { ClientExtension } from './extension';
@@ -849,12 +849,15 @@ export class Client extends Protocol<ClientContext> {
         flow: NonCompleteResultFlow<T>
     ): Promise<unknown> {
         if (!this._inputRequiredDriverConfig.autoFulfill) {
+            const typed = this._negotiatedProtocolVersion === TYPED_TOOL_REVISION && flow.request.method === 'tools/call';
             return Promise.reject(
                 new SdkError(
                     SdkErrorCode.UnsupportedResultType,
                     `Unsupported result type 'input_required' for ${flow.request.method}: ` +
                         `multi-round-trip auto-fulfilment is not enabled on this instance — ` +
-                        `pass allowInputRequired: true to handle it manually, or enable inputRequired.autoFulfill`,
+                        (typed
+                            ? 'enable inputRequired.autoFulfill'
+                            : 'pass allowInputRequired: true to handle it manually, or enable inputRequired.autoFulfill'),
                     { resultType: 'input_required', method: flow.request.method }
                 )
             );
@@ -2657,7 +2660,17 @@ export class Client extends Protocol<ClientContext> {
         if (reply.isError) throw new ToolError(reply.content.find(block => block.type === 'text')?.text ?? 'Tool execution failed');
         if (reply.structuredContent !== undefined) return reply.structuredContent;
         const first = reply.content[0];
-        return reply.content.length === 1 && first?.type === 'text' ? first.text : reply.content;
+        if (reply.content.length === 1 && first?.type === 'text') return first.text;
+        // Keep host metadata on the original reply for callTool consumers.
+        return reply.content.map(block => {
+            const clean = { ...block };
+            delete clean._meta;
+            if (clean.type === 'resource') {
+                clean.resource = { ...clean.resource };
+                delete clean.resource._meta;
+            }
+            return clean;
+        });
     }
 
     /**
@@ -2680,6 +2693,7 @@ export class Client extends Protocol<ClientContext> {
     async callToolTyped(params: CallToolRequest['params'], options?: CallToolRequestOptions): Promise<TypedToolResult> {
         if (this._negotiatedProtocolVersion !== TYPED_TOOL_REVISION)
             throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'SEP-3676 was not negotiated');
+        if (options?.allowInputRequired) throw new TypeError('SEP-3676 calls use automatic input rounds. Omit allowInputRequired.');
         params = { ...params };
         const transport = this.transport;
         let tool = options?.toolDefinition === undefined ? undefined : structuredClone(options.toolDefinition);
@@ -2703,10 +2717,23 @@ export class Client extends Protocol<ClientContext> {
         if (transport !== this.transport || this._negotiatedProtocolVersion !== TYPED_TOOL_REVISION)
             throw new Error('Connection changed during tool discovery');
         this._lastTypedTool = { name: tool.name, schema, input: structuredClone(tool.inputSchema) };
-        // Keep the normal transport, cancellation and input-required driver. Never
-        // retry a side effect to recover from an incompatible response.
-        const wire = await this._requestWithSchema({ method: 'tools/call', params }, z.unknown(), sendOptions);
-        return parseToolResult(schema, wire, this._typedLimits);
+        // Use the normal response funnel so middleware sees a validated reply
+        // and the same pinned schema also checks any replacement it returns.
+        const resultSchema: StandardSchemaV1<unknown, TypedToolResult> = {
+            '~standard': {
+                version: 1,
+                vendor: 'mcp',
+                validate: wire => {
+                    try {
+                        return { value: parseToolResult(schema, wire, this._typedLimits) };
+                    } catch (error) {
+                        if (error instanceof ResourceLimitError) throw error;
+                        return { issues: [{ message: error instanceof Error ? error.message : 'Invalid SEP-3676 result' }] };
+                    }
+                }
+            }
+        };
+        return this._requestWithSchema({ method: 'tools/call', params }, resultSchema, sendOptions);
     }
 
     /**

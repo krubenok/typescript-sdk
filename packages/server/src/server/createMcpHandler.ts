@@ -75,8 +75,8 @@ import type { ServerEventBus, ServerNotifier } from './serverEventBus';
 import { createServerNotifier, InMemoryServerEventBus } from './serverEventBus';
 import { DEFAULT_SSE_KEEP_ALIVE_MS } from './sseKeepAlive';
 import { WebStandardStreamableHTTPServerTransport } from './streamableHttp';
-import { typedRevision } from './typedResults';
 import { isStreamingMethod } from './streamingMethods';
+import { typedRevision } from './typedResults';
 
 /* ------------------------------------------------------------------------ *
  * Factory and handler types

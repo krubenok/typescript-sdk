@@ -32,20 +32,21 @@ export function limitEvents(stream: ReadableStream<Uint8Array>, maximum: number)
     let bytes = 0;
     let atStart = true;
     let cr = false;
+    let ended = false;
     return stream.pipeThrough(
         new TransformStream<Uint8Array, Uint8Array>({
             transform(chunk, controller) {
                 for (const byte of chunk) {
-                    if (cr && byte === 10) {
-                        cr = false;
-                        continue;
-                    }
+                    // CRLF is one line ending but both bytes belong to the
+                    // same event, even if the LF starts the next chunk.
+                    const paired = cr && byte === 10;
+                    if (ended && !paired) bytes = 0;
                     cr = byte === 13;
                     if (++bytes > maximum) throw new ResourceLimitError('SSE event bytes', maximum);
-                    if (cr || byte === 10) {
-                        if (atStart) bytes = 0;
-                        atStart = true;
-                    } else atStart = false;
+                    if (paired) continue;
+                    const newline = cr || byte === 10;
+                    ended = atStart && newline;
+                    atStart = newline;
                 }
                 controller.enqueue(chunk);
             }

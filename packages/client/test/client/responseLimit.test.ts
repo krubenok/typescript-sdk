@@ -45,6 +45,6 @@ it.each(['\n', '\r', '\r\n'])('bounds SSE events independently for %j including 
             }
         });
     }
-    await expect(new Response(limitEvents(stream(event + event), 9)).text()).resolves.toBe(event + event);
-    await expect(new Response(limitEvents(stream('data: ab' + newline + newline), 9)).text()).rejects.toBeInstanceOf(ResourceLimitError);
+    await expect(new Response(limitEvents(stream(event + event), event.length)).text()).resolves.toBe(event + event);
+    await expect(new Response(limitEvents(stream(event), event.length - 1)).text()).rejects.toBeInstanceOf(ResourceLimitError);
 });

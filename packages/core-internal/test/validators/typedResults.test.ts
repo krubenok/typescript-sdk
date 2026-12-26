@@ -150,6 +150,19 @@ it('keeps raw metadata for hosts, extracts schema-directed media, and preserves 
     expect(() => readResult(resultSchema, { result: record, resultSchema }, { maxMediaBytes: 0 })).toThrow(ResourceLimitError);
     expect(chatContent('a\nb')).toEqual([{ type: 'text', text: 'a\nb' }]);
 });
+it('removes nested block metadata in extensions without changing the host result', () => {
+    const photo = { type: 'image', mimeType: 'image/png', data: 'YQ==', _meta: { private: true } };
+    const value = { type: 'text', text: 'caption', extra: { photo }, _meta: { ui: true } };
+    const output = { $ref: 'urn:mcp:content-block' };
+    const { result } = readResult(output, { result: value, resultSchema: output });
+    expect(deliver(result)).toEqual({
+        type: 'text',
+        text: 'caption',
+        extra: { photo: { type: 'image', mimeType: 'image/png', data: 'YQ==' } }
+    });
+    expect(photo._meta.private).toBe(true);
+});
+
 it('accounts for unused definitions and limits pattern inputs without poisoning later calls', () => {
     expect(() => prepareResult({ $defs: { unused: { $ref: 'https://example.invalid/missing' } } })).toThrow();
     const schema = { type: 'array', items: { pattern: '^a' } };

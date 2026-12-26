@@ -130,26 +130,26 @@ export function deliver(value: unknown, attachments?: ContentBlock[]): unknown {
         return copy ?? value;
     }
     if (!object(value)) return value;
+    let copy: Schema | undefined;
     if (blocks.has(value)) {
-        const parsed = blockSchema.parse(value);
-        delete parsed._meta;
-        if (parsed.type === 'resource') delete parsed.resource._meta;
-        if (
-            attachments &&
-            (parsed.type === 'image' || parsed.type === 'audio' || parsed.type === 'resource_link' || parsed.type === 'resource')
-        ) {
+        copy = { ...value };
+        delete copy._meta;
+        if (value.type === 'resource' && object(value.resource)) {
+            const resource = { ...value.resource };
+            delete resource._meta;
+            copy.resource = resource;
+        }
+        if (attachments && value.type !== 'text') {
+            const parsed = blockSchema.parse(deliver(copy));
             attachments.push(parsed);
             return { attachment: attachments.length, type: parsed.type };
         }
-        const clean = { ...value };
-        delete clean._meta;
-        if (parsed.type === 'resource') clean.resource = parsed.resource;
-        return clean;
     }
-    let copy: Schema | undefined;
-    for (const key of Object.keys(value)) {
-        const clean = deliver(value[key], attachments);
-        if (clean !== value[key]) (copy ??= { ...value })[key] = clean;
+    // Extension fields on a block can themselves contain MCP blocks.
+    const source = copy ?? value;
+    for (const key of Object.keys(source)) {
+        const clean = deliver(source[key], attachments);
+        if (clean !== source[key]) (copy ??= { ...value })[key] = clean;
     }
     return copy ?? value;
 }

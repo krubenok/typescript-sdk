@@ -35,8 +35,8 @@ import {
     attachCacheHintFallback,
     instanceLogger,
     isInputRequiredResult,
-    loadTypedResults,
     isModernProtocolVersion,
+    loadTypedResults,
     normalizeRawShapeSchema,
     promptArgumentsFromStandardSchema,
     ProtocolError,
@@ -1171,11 +1171,9 @@ export class McpServer {
             annotations?: ToolAnnotations;
             icons?: Icon[];
             _meta?: Record<string, unknown>;
-            legacyContent?: (value: StandardSchemaWithJSON.InferOutput<Output>) => CallToolResult['content'];
+            legacyContent?: (value: ToolStructuredContent<Output>) => CallToolResult['content'];
         },
-        handler: (
-            ...args: Parameters<ToolCallback<Input>>
-        ) => StandardSchemaWithJSON.InferOutput<Output> | Promise<StandardSchemaWithJSON.InferOutput<Output>>
+        handler: (...args: Parameters<ToolCallback<Input>>) => ToolStructuredContent<Output> | Promise<ToolStructuredContent<Output>>
     ): RegisteredTool {
         const callback = async (...args: Parameters<ToolCallback<Input>>): Promise<CallToolResult> => {
             const value = await handler(...args);

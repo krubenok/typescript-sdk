@@ -60,9 +60,9 @@ import {
 } from '../wire/codec';
 import { extensionStateOf } from './extensions';
 import { manualInputRequiredValue, partitionInputResponses } from './inputRequiredEngine';
-import { TYPED_TOOL_REVISION } from './protocolEras';
 import type { GuardedScope, ProtocolInstrumentation } from './instrumentation';
 import { outcomeForAbort, outcomeForError, runInScope, startScope, traceContextCarrier } from './instrumentation';
+import { TYPED_TOOL_REVISION } from './protocolEras';
 import { isCacheableResultMethod } from './resultCacheHints';
 import type { Transport, TransportSendOptions } from './transport';
 
@@ -1534,12 +1534,24 @@ export abstract class Protocol<ContextT extends BaseContext> {
             callerOptions.headers = Object.fromEntries(Object.entries(callerOptions.headers ?? {}).filter(([name]) => !(name in mirrored)));
         }
 
+        const transport = this._transport;
+        const toolName = request.params?.name;
+        const typed = this._negotiatedProtocolVersion === TYPED_TOOL_REVISION;
         type Send = (request: Request, call: RequestOptions) => Promise<unknown>;
         let send: Send = async ({ params }, call) => {
             // The client may have reconnected while middleware waited.
             const current = this._resolveOutboundCodec(method);
             this._assertOutboundRequestInEra(current, method);
             if (!this._transport) throw new Error('Not connected');
+            // A draft call pins its tool's definition before middleware runs.
+            // A different tool or peer needs a new discovery before any side effect.
+            if (
+                method === 'tools/call' &&
+                (typed || this._negotiatedProtocolVersion === TYPED_TOOL_REVISION) &&
+                (current !== codec || this._transport !== transport || params?.name !== toolName)
+            ) {
+                throw new TypeError('Cannot change the pinned SEP-3676 tool or connection in middleware');
+            }
             if (current !== codec && !explicitSchema) resultSchema = (codecResultValidator(current, method) ?? resultSchema) as T;
             codec = current;
             // A caller's own schema may strip or transform the result, so it applies only after middleware.
@@ -1789,14 +1801,25 @@ export abstract class Protocol<ContextT extends BaseContext> {
                         resultSchema,
                         options,
                         flowStartedAt,
-                        retry: (params, legOptions) =>
-                            this._requestWithSchemaViaCodec(
+                        retry: (params, legOptions) => {
+                            // A response to an input request belongs to the connection that asked for it.
+                            if (
+                                request.method === 'tools/call' &&
+                                codec === codecForVersion(TYPED_TOOL_REVISION) &&
+                                this._transport !== transport
+                            ) {
+                                return Promise.reject(
+                                    new SdkError(SdkErrorCode.ConnectionClosed, 'SEP-3676 connection changed during input')
+                                );
+                            }
+                            return this._requestWithSchemaViaCodec(
                                 codec,
                                 params === undefined ? { method: request.method } : { method: request.method, params },
                                 resultSchema,
                                 legOptions,
                                 acceptExtensionResultTypes
-                            )
+                            );
+                        }
                     };
                     // Embedded input requests are fulfilled in this leg's context, so their spans nest under it.
                     const inputRequired = decoded;
