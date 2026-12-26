@@ -56,7 +56,7 @@ import {
     SdkError,
     SdkErrorCode,
     setNegotiatedProtocolVersion,
-    SUPPORTED_MODERN_PROTOCOL_VERSIONS,
+    TYPED_TOOL_REVISION,
     UnsupportedProtocolVersionError,
     validateMcpParamHeaders,
     validateStandardRequestHeaders
@@ -70,7 +70,7 @@ import type { PerRequestResponseMode } from './perRequestTransport';
 import { DEFAULT_MAX_REQUEST_BODY_SIZE, readRequestBody, requestBodyTooLargeMessage, resolveMaxRequestBodySize } from './requestBody';
 import { createScopeChallengeResponse, findScopeChallenge, scopeChallengeResourceMetadataUrl } from './scopeChallenge';
 import type { Server } from './server';
-import { installModernOnlyHandlers, seedClientIdentityFromEnvelope, serverIdentityOf } from './server';
+import { installModernOnlyHandlers, resolveModernVersions, seedClientIdentityFromEnvelope, serverIdentityOf } from './server';
 import type { ServerEventBus, ServerNotifier } from './serverEventBus';
 import { createServerNotifier, InMemoryServerEventBus } from './serverEventBus';
 import { DEFAULT_SSE_KEEP_ALIVE_MS } from './sseKeepAlive';
@@ -148,6 +148,14 @@ export type LegacyHttpHandler = (request: Request, options?: McpHandlerRequestOp
 
 /** Options for {@linkcode createMcpHandler}. */
 export interface CreateMcpHandlerOptions {
+    /**
+     * Modern revisions to serve and advertise in server/discover. The legacy option
+     * controls 2025-era traffic separately. Review tool outputs before adding
+     * 2027-03-30, which requires an McpServer and a schema for every listed tool.
+     * @default ['2026-07-28']
+     */
+    modernVersions?: readonly string[];
+
     /**
      * How 2025-era (non-envelope) traffic is served:
      *
@@ -700,6 +708,7 @@ export async function isLegacyRequest(request: Request, parsedBody?: unknown, op
  */
 export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHandlerOptions = {}): McpHttpHandler {
     const { legacy, onerror, responseMode } = options;
+    const versions = resolveModernVersions(options.modernVersions);
     const logger = guardLogger(options.logger);
     const maxRequestBodySize = resolveMaxRequestBodySize(options.maxRequestBodySize);
 
@@ -752,12 +761,12 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
         forwardRequest: Request
     ): Promise<Response> {
         const claimedRevision = route.classification.revision;
-        if (claimedRevision === undefined || !SUPPORTED_MODERN_PROTOCOL_VERSIONS.includes(claimedRevision)) {
+        if (claimedRevision === undefined || !versions.includes(claimedRevision)) {
             // The claim names a revision this endpoint does not serve (an
             // unknown future revision, or a 2025-era revision delivered via the
             // envelope mechanism).
             const error = new UnsupportedProtocolVersionError({
-                supported: [...SUPPORTED_MODERN_PROTOCOL_VERSIONS],
+                supported: [...versions],
                 requested: claimedRevision ?? 'unknown'
             });
             reportError(error);
@@ -817,6 +826,10 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
             ...(authInfo !== undefined && { authInfo }),
             requestInfo: request
         });
+        if (versions.includes(TYPED_TOOL_REVISION) && !(product instanceof McpServer)) {
+            void product.close().catch(reportError);
+            throw new Error(`Serving ${TYPED_TOOL_REVISION} requires an McpServer factory`);
+        }
         const server = product instanceof McpServer ? product.server : product;
         // The checks below read the instance, so async extension setups must have finished.
         await extensionsSettled(server);
@@ -902,7 +915,7 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
         // Era-write at instance binding, then modern-only handler installation —
         // both before the instance is connected to the per-request transport.
         setNegotiatedProtocolVersion(server, claimedRevision);
-        installModernOnlyHandlers(server, SUPPORTED_MODERN_PROTOCOL_VERSIONS);
+        installModernOnlyHandlers(server, versions);
 
         if (meta !== undefined) {
             seedClientIdentityFromEnvelope(server, {
@@ -977,7 +990,7 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
                 ...(parsedBody !== undefined && { parsedBody })
             });
         }
-        const strict = modernOnlyStrictRejection(route, SUPPORTED_MODERN_PROTOCOL_VERSIONS);
+        const strict = modernOnlyStrictRejection(route, versions);
         if (strict === undefined) {
             // Legacy-classified notification on a modern-only endpoint:
             // acknowledged and dropped, never dispatched.

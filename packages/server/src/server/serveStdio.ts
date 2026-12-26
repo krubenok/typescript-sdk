@@ -70,7 +70,7 @@ import {
     ProtocolErrorCode,
     requestMetaOf,
     setNegotiatedProtocolVersion,
-    SUPPORTED_MODERN_PROTOCOL_VERSIONS,
+    TYPED_TOOL_REVISION,
     UnsupportedProtocolVersionError,
     validateEnvelopeMeta
 } from '@modelcontextprotocol/core-internal';
@@ -79,11 +79,19 @@ import type { McpServerFactory } from './createMcpHandler';
 import { DEFAULT_MAX_SUBSCRIPTIONS, StdioListenRouter } from './listenRouter';
 import { McpServer } from './mcp';
 import type { Server } from './server';
-import { installModernOnlyHandlers, serverIdentityOf } from './server';
+import { installModernOnlyHandlers, resolveModernVersions, serverIdentityOf } from './server';
 import { StdioServerTransport } from './stdio';
 
 /** Options for {@linkcode serveStdio}. */
 export interface ServeStdioOptions {
+    /**
+     * Modern revisions to serve and advertise in server/discover. The legacy option
+     * controls 2025-era traffic separately. Review tool outputs before adding
+     * 2027-03-30, which requires an McpServer and a schema for every listed tool.
+     * @default ['2026-07-28']
+     */
+    modernVersions?: readonly string[];
+
     /**
      * How a 2025-era opening (an `initialize` request, or any claim-less
      * message) is handled:
@@ -303,7 +311,7 @@ type OpeningClassification =
  * is validated (never silently ignored); a claim-less message is 2025-era
  * traffic. There is no header layer on stdio, so the body is the only signal.
  */
-function classifyOpeningMessage(message: JSONRPCRequest | JSONRPCNotification): OpeningClassification {
+function classifyOpeningMessage(message: JSONRPCRequest | JSONRPCNotification, versions: readonly string[]): OpeningClassification {
     const params = message.params;
 
     if (message.method === 'initialize' && !carriesValidModernEnvelopeClaim(params)) {
@@ -329,7 +337,7 @@ function classifyOpeningMessage(message: JSONRPCRequest | JSONRPCNotification): 
     }
 
     const claimedVersion = envelopeClaimVersion(params);
-    if (claimedVersion === undefined || !SUPPORTED_MODERN_PROTOCOL_VERSIONS.includes(claimedVersion)) {
+    if (claimedVersion === undefined || !versions.includes(claimedVersion)) {
         // The claim names a revision this entry does not serve (an unknown
         // future revision, or a 2025-era revision delivered via the envelope
         // mechanism) — answered like the HTTP entry's modern path.
@@ -346,6 +354,7 @@ function classifyOpeningMessage(message: JSONRPCRequest | JSONRPCNotification): 
 interface ConnectedInstance {
     product: McpServer | Server;
     channel: StdioConnectionChannel;
+    revision?: string;
 }
 
 type EntryState =
@@ -374,6 +383,7 @@ type EntryState =
  * ```
  */
 export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions = {}): StdioServerHandle {
+    const versions = resolveModernVersions(options.modernVersions);
     const legacyMode = options.legacy ?? 'serve';
     const wire = options.transport ?? new StdioServerTransport();
 
@@ -456,9 +466,9 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
                     id: message.id,
                     error: { code: -32_602, message: `Invalid _meta envelope: ${issue.key}: ${issue.problem}` }
                 };
-            } else if (claimedVersion === undefined || !SUPPORTED_MODERN_PROTOCOL_VERSIONS.includes(claimedVersion)) {
+            } else if (claimedVersion === undefined || !versions.includes(claimedVersion)) {
                 const error = new UnsupportedProtocolVersionError({
-                    supported: [...SUPPORTED_MODERN_PROTOCOL_VERSIONS],
+                    supported: [...versions],
                     requested: claimedVersion ?? 'unknown'
                 });
                 reply = { jsonrpc: '2.0' as const, id: message.id, error: { code: error.code, message: error.message, data: error.data } };
@@ -491,7 +501,7 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
     ): Promise<void> => {
         const rejection = modernOnlyStrictRejection(
             { kind: 'legacy', reason, ...(requestedVersion !== undefined && { requestedVersion }) },
-            SUPPORTED_MODERN_PROTOCOL_VERSIONS
+            versions
         );
         if (rejection === undefined) {
             return Promise.resolve();
@@ -511,6 +521,10 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
 
     const connectInstance = async (era: 'legacy' | 'modern', revision?: string): Promise<ConnectedInstance> => {
         const product = await factory({ era });
+        if (era === 'modern' && versions.includes(TYPED_TOOL_REVISION) && !(product instanceof McpServer)) {
+            await product.close();
+            throw new Error(`Serving ${TYPED_TOOL_REVISION} requires an McpServer factory`);
+        }
         const server = product instanceof McpServer ? product.server : product;
         // The binding below reads the instance, so async extension setups must have finished.
         await extensionsSettled(server);
@@ -519,7 +533,7 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
             // installation — the same helpers the HTTP entry's modern path
             // uses, before the instance is connected.
             setNegotiatedProtocolVersion(server, revision);
-            installModernOnlyHandlers(server, SUPPORTED_MODERN_PROTOCOL_VERSIONS);
+            installModernOnlyHandlers(server, versions);
             // The listen router was created before this instance existed; now
             // that capabilities are known, hand them over (with the identity
             // stamped onto graceful-close results) so the acknowledged filter
@@ -532,7 +546,7 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
             era === 'modern' ? modernOutboundIntercept : undefined
         );
         await product.connect(channel);
-        return { product, channel };
+        return { product, channel, revision };
     };
 
     /** Closes an instance whose factory resolved only after the connection was torn down. */
@@ -598,6 +612,14 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
                 await answerLegacyRejection(message, 'initialize', requestedVersion);
                 return;
             }
+            if (state.era === 'modern' && isJSONRPCRequest(message)) {
+                const claimed = envelopeClaimVersion(message.params);
+                if (claimed !== undefined && claimed !== state.instance.revision) {
+                    const error = new UnsupportedProtocolVersionError({ supported: [state.instance.revision!], requested: claimed });
+                    await writeErrorResponse(message.id, error.code, error.message, error.data);
+                    return;
+                }
+            }
             if (state.era === 'modern' && (await tryServeListen(message))) {
                 return;
             }
@@ -618,7 +640,7 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
             return;
         }
 
-        const opening = classifyOpeningMessage(message);
+        const opening = classifyOpeningMessage(message, versions);
         switch (opening.kind) {
             case 'invalid-envelope': {
                 const detail = `Invalid _meta envelope for protocol revision 2026-07-28: ${opening.issue.key}: ${opening.issue.problem}`;
@@ -632,7 +654,7 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
             case 'unsupported-revision': {
                 if (isJSONRPCRequest(message)) {
                     const error = new UnsupportedProtocolVersionError({
-                        supported: [...SUPPORTED_MODERN_PROTOCOL_VERSIONS],
+                        supported: [...versions],
                         requested: opening.requested
                     });
                     reportError(error);
@@ -684,8 +706,13 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
                         state.instance.channel.deliver(message, { classification: opening.classification });
                         return;
                     }
-                    // The probe was followed by a modern request: the client
-                    // committed to the modern era — pin the probe instance.
+                    // A probe can advertise multiple revisions. Bind the first
+                    // operation's selection, then prevent mid-session changes.
+                    if (state.instance.revision !== opening.revision) {
+                        const product = state.instance.product;
+                        setNegotiatedProtocolVersion(product instanceof McpServer ? product.server : product, opening.revision);
+                        state.instance.revision = opening.revision;
+                    }
                     state = { phase: 'pinned', era: 'modern', instance: state.instance };
                 } else {
                     const instance = await connectInstance('modern', opening.revision);

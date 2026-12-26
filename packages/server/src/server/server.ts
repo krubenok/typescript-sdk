@@ -36,7 +36,8 @@ import type {
     ServerContext,
     ToolResultContent,
     ToolUseContent,
-    Transport
+    Transport,
+    ValidationLimits
 } from '@modelcontextprotocol/core-internal';
 import {
     assertExtensionCapabilitiesUnowned,
@@ -46,6 +47,7 @@ import {
     CLIENT_CAPABILITIES_META_KEY,
     codecForVersion,
     extensionStateOf,
+    FIRST_MODERN_PROTOCOL_VERSION,
     isInputRequiredResult,
     isModernProtocolVersion,
     LATEST_PROTOCOL_VERSION,
@@ -73,6 +75,7 @@ import { coerceEmbeddedInputRequest, LegacyInputRequiredShim, resolveLegacyShimO
 import { legacyAdvertisedCapabilities } from './modernOnlyExtensions';
 import { defaultInstrumentation } from './openTelemetry';
 import { perRequestClassificationOf } from './perRequestTransport';
+import { typedOutputSchemas, typedResult, typedRevision } from './typedResults';
 
 /**
  * The request methods whose 2026-07-28 result vocabulary includes
@@ -93,6 +96,9 @@ export type ServerOptions = ProtocolOptions & {
      * every capability you declare.
      */
     capabilities?: ServerCapabilities;
+
+    /** Validation budgets for SEP-3676 invocations. */
+    typedResultLimits?: ValidationLimits;
 
     /**
      * Optional instructions describing how to use the server and its features.
@@ -236,6 +242,15 @@ export function seedClientIdentityFromEnvelope(server: Server, identity: PerRequ
     writeClientIdentity(server, identity);
 }
 
+/** Snapshot the versions the entry routes before constructing a per-request server. */
+export function resolveModernVersions(versions: readonly string[] = [FIRST_MODERN_PROTOCOL_VERSION]): string[] {
+    const unique = [...new Set(versions)];
+    if (unique.length === 0 || unique.some(version => !SUPPORTED_MODERN_PROTOCOL_VERSIONS.includes(version))) {
+        throw new TypeError(`modernVersions must include one or more of: ${SUPPORTED_MODERN_PROTOCOL_VERSIONS.join(', ')}`);
+    }
+    return unique;
+}
+
 /**
  * Package-internal: installs the modern-only `server/discover` handler on an instance
  * the HTTP entry has marked as serving the 2026-07-28 era, and makes sure the modern
@@ -281,16 +296,13 @@ export class Server extends Protocol<ServerContext> {
             }
         };
         installDiscoverHandler = (server, servedModernVersions) => {
-            const missing = servedModernVersions.filter(version => !server._supportedProtocolVersions.includes(version));
-            if (missing.length > 0) {
-                // Never mutate the existing array in place: the default supported-versions
-                // list is a shared module constant.
-                server._supportedProtocolVersions = [...server._supportedProtocolVersions, ...missing];
-            }
+            // Discovery and -32022 must describe exactly the revisions the entry can route.
+            server._supportedProtocolVersions = [...legacyProtocolVersions(server._supportedProtocolVersions), ...servedModernVersions];
             server.setRequestHandler('server/discover', () => server._ondiscover());
         };
         readServerIdentity = server => server._serverInfo;
     }
+    private readonly _typedResultLimits?: ValidationLimits;
     private _capabilities: ServerCapabilities;
     private _instructions?: string;
     private _jsonSchemaValidator: jsonSchemaValidator;
@@ -326,6 +338,7 @@ export class Server extends Protocol<ServerContext> {
         options?: ServerOptions
     ) {
         super(options);
+        this._typedResultLimits = options?.typedResultLimits;
         if (options?.openTelemetry === true) setProtocolInstrumentation(this, defaultInstrumentation());
         this._capabilities = options?.capabilities ? { ...options.capabilities } : {};
         this._instructions = options?.instructions;
@@ -570,6 +583,10 @@ export class Server extends Protocol<ServerContext> {
                 );
             }
 
+            const typed = this._negotiatedProtocolVersion === typedRevision;
+            const schema = typed ? typedOutputSchemas.get(this)?.(validatedRequest.value.params.name) : undefined;
+            if (typed && !schema) throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Unknown typed tool');
+
             const result = await this._invokeInputRequiredCapableHandler('tools/call', handler, request, ctx);
             if (isInputRequiredResult(result)) {
                 // Already checked by the seam; the CallToolResult schema does
@@ -593,7 +610,9 @@ export class Server extends Protocol<ServerContext> {
                 );
             }
 
-            return validationResult.value;
+            return schema
+                ? typedResult(validationResult.value, schema, result.resultSchema, this._typedResultLimits)
+                : validationResult.value;
         };
     }
 
@@ -971,7 +990,7 @@ export class Server extends Protocol<ServerContext> {
     }
 
     /**
-     * Answers `server/discover` (protocol revision 2026-07-28). `supportedVersions`
+     * Answers `server/discover`. `supportedVersions`
      * lists only modern revisions (2025-era versions are negotiated via `initialize`);
      * the capabilities are advertised as-is, listChanged/subscribe bits included
      * (see {@linkcode discoverAdvertisedCapabilities}).

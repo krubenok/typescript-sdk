@@ -1,5 +1,6 @@
 import type { JSONRPCMessage } from '../types/index';
 import { JSONRPCMessageSchema } from '../types/index';
+import { ResourceLimitError } from '../validators/typedResultTypes';
 
 export const STDIO_DEFAULT_MAX_BUFFER_SIZE = 10 * 1024 * 1024;
 
@@ -26,7 +27,7 @@ export class ReadBuffer {
         const newSize = this._length + chunk.length;
         if (newSize > this._maxBufferSize) {
             this.clear();
-            throw new Error(`ReadBuffer exceeded maximum size of ${this._maxBufferSize} bytes`);
+            throw new ResourceLimitError('ReadBuffer exceeded maximum size in bytes', this._maxBufferSize);
         }
         if (!this._buffer || newSize > this._buffer.length) {
             const grown = Buffer.allocUnsafe(Math.max(newSize, 2 * this._length));

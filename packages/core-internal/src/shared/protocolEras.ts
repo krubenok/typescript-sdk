@@ -24,13 +24,16 @@ export type ProtocolEra = 'legacy' | 'modern';
  */
 export const FIRST_MODERN_PROTOCOL_VERSION = '2026-07-28';
 
+/** The March release target. Tool definitions and completed calls use SEP-3676 on this revision. */
+export const TYPED_TOOL_REVISION = '2027-03-30';
+
 /**
- * Modern-era protocol revisions this SDK can negotiate via `server/discover`.
+ * Modern revisions in client preference order for `server/discover`.
  * Deliberately separate from {@linkcode SUPPORTED_PROTOCOL_VERSIONS} (the legacy
  * `initialize` list), so adding a revision here can never leak a modern version
  * string into a 2025-era handshake. Internal — not part of the public API surface.
  */
-export const SUPPORTED_MODERN_PROTOCOL_VERSIONS = [FIRST_MODERN_PROTOCOL_VERSION];
+export const SUPPORTED_MODERN_PROTOCOL_VERSIONS = [TYPED_TOOL_REVISION, FIRST_MODERN_PROTOCOL_VERSION];
 
 /** Whether the given protocol revision belongs to the modern (2026-07-28+) era. */
 export function isModernProtocolVersion(version: string): boolean {

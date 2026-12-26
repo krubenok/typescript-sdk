@@ -62,6 +62,7 @@ import { extensionStateOf } from './extensions';
 import { manualInputRequiredValue, partitionInputResponses } from './inputRequiredEngine';
 import type { GuardedScope, ProtocolInstrumentation } from './instrumentation';
 import { outcomeForAbort, outcomeForError, runInScope, startScope, traceContextCarrier } from './instrumentation';
+import { TYPED_TOOL_REVISION } from './protocolEras';
 import { isCacheableResultMethod } from './resultCacheHints';
 import type { Transport, TransportSendOptions } from './transport';
 
@@ -945,7 +946,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
         const requestHandlerAbortControllers = this._requestHandlerAbortControllers;
         this._requestHandlerAbortControllers = new Map();
 
-        const error = new SdkError(SdkErrorCode.ConnectionClosed, 'Connection closed');
+        const error = this._transport?.closeReason ?? new SdkError(SdkErrorCode.ConnectionClosed, 'Connection closed');
 
         this._transport = undefined;
 
@@ -1420,6 +1421,10 @@ export abstract class Protocol<ContextT extends BaseContext> {
         options?: RequestOptions
     ): Promise<StandardSchemaV1.InferOutput<T>>;
     request(request: Request, schemaOrOptions?: StandardSchemaV1 | RequestOptions, maybeOptions?: RequestOptions): Promise<unknown> {
+        if (this._negotiatedProtocolVersion === TYPED_TOOL_REVISION && request.method === 'tools/call') {
+            // A generic result schema cannot pin a definition before dispatch.
+            return Promise.reject(new TypeError('Use callTool, callToolTyped or callToolValue for SEP-3676'));
+        }
         const codec = this._resolveOutboundCodec(request.method);
         if (isStandardSchema(schemaOrOptions)) {
             // Only the Tasks extension names skip the era gate here; every other spec method stays gated.
@@ -1492,8 +1497,8 @@ export abstract class Protocol<ContextT extends BaseContext> {
      * validation instead of the era registry's method-keyed entry.
      *
      * This is the internal implementation used by SDK methods whose result
-     * schema cannot be expressed as a method-keyed registry entry — the one
-     * surviving case is `server.createMessage`, whose result schema depends
+     * schema cannot be expressed as a method-keyed registry entry, including
+     * SEP-3676 and `server.createMessage`, whose result schema depends
      * on the REQUEST params (tools vs no tools) — and by callers passing
      * explicit compatibility schemas. Spec methods are still era-gated here:
      * an explicit schema never smuggles a deleted method onto the wire.
@@ -1529,12 +1534,24 @@ export abstract class Protocol<ContextT extends BaseContext> {
             callerOptions.headers = Object.fromEntries(Object.entries(callerOptions.headers ?? {}).filter(([name]) => !(name in mirrored)));
         }
 
+        const transport = this._transport;
+        const toolName = request.params?.name;
+        const typed = this._negotiatedProtocolVersion === TYPED_TOOL_REVISION;
         type Send = (request: Request, call: RequestOptions) => Promise<unknown>;
         let send: Send = async ({ params }, call) => {
             // The client may have reconnected while middleware waited.
             const current = this._resolveOutboundCodec(method);
             this._assertOutboundRequestInEra(current, method);
             if (!this._transport) throw new Error('Not connected');
+            // A typed call pins its tool's definition before middleware runs.
+            // A different tool or peer needs a new discovery before any side effect.
+            if (
+                method === 'tools/call' &&
+                (typed || this._negotiatedProtocolVersion === TYPED_TOOL_REVISION) &&
+                (current !== codec || this._transport !== transport || params?.name !== toolName)
+            ) {
+                throw new TypeError('Cannot change the pinned SEP-3676 tool or connection in middleware');
+            }
             if (current !== codec && !explicitSchema) resultSchema = (codecResultValidator(current, method) ?? resultSchema) as T;
             codec = current;
             // A caller's own schema may strip or transform the result, so it applies only after middleware.
@@ -1784,14 +1801,25 @@ export abstract class Protocol<ContextT extends BaseContext> {
                         resultSchema,
                         options,
                         flowStartedAt,
-                        retry: (params, legOptions) =>
-                            this._requestWithSchemaViaCodec(
+                        retry: (params, legOptions) => {
+                            // A response to an input request belongs to the connection that asked for it.
+                            if (
+                                request.method === 'tools/call' &&
+                                codec === codecForVersion(TYPED_TOOL_REVISION) &&
+                                this._transport !== transport
+                            ) {
+                                return Promise.reject(
+                                    new SdkError(SdkErrorCode.ConnectionClosed, 'SEP-3676 connection changed during input')
+                                );
+                            }
+                            return this._requestWithSchemaViaCodec(
                                 codec,
                                 params === undefined ? { method: request.method } : { method: request.method, params },
                                 resultSchema,
                                 legOptions,
                                 acceptExtensionResultTypes
-                            )
+                            );
+                        }
                     };
                     // Embedded input requests are fulfilled in this leg's context, so their spans nest under it.
                     const inputRequired = decoded;
@@ -1832,6 +1860,11 @@ export abstract class Protocol<ContextT extends BaseContext> {
 
             this._setupTimeout(messageId, timeout, options?.maxTotalTimeout, timeoutHandler, options?.resetTimeoutOnProgress ?? false);
 
+            const onResponseError = (error: Error) => {
+                this._progressHandlers.delete(messageId);
+                scope?.end({ type: 'failed', error });
+                reject(error);
+            };
             const transport = this._transport;
             runInScope(scope, () =>
                 transport.send(outbound, {
@@ -1839,13 +1872,10 @@ export abstract class Protocol<ContextT extends BaseContext> {
                     resumptionToken,
                     onresumptiontoken,
                     headers,
-                    requestSignal: requestAbort?.signal
+                    requestSignal: requestAbort?.signal,
+                    onResponseError
                 })
-            ).catch(error => {
-                this._progressHandlers.delete(messageId);
-                scope?.end({ type: 'failed', error });
-                reject(error);
-            });
+            ).catch(onResponseError);
         }).finally(() => {
             // Per-request cleanup that must run on every exit path. Consolidated
             // here so new exit paths added to the promise body can't forget it.

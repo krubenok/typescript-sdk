@@ -94,8 +94,10 @@ describe('error brand conformance (client export surface)', () => {
             NoCompatibleDeliveryModeError: 'mcp.NoCompatibleDeliveryModeError',
             OAuthClientFlowError: 'mcp.OAuthClientFlowError',
             RegistrationRejectedError: 'mcp.RegistrationRejectedError',
+            ResourceLimitError: 'mcp.ResourceLimitError',
             SkillVerificationError: 'mcp.SkillVerificationError',
             SseError: 'mcp.SseError',
+            ToolError: 'mcp.ToolError',
             UnauthorizedError: 'mcp.UnauthorizedError'
         });
     });
@@ -114,7 +116,7 @@ describe('error brand conformance (client export surface)', () => {
 
     it('core re-exported error classes are exactly the set pinned in errorSurfacePins.test.ts', () => {
         const coreExported = classes.map(([name]) => name).filter(name => CORE_PINNED.has(name));
-        expect(coreExported).toEqual([...CORE_PINNED].sort((a, b) => a.localeCompare(b)));
+        expect(coreExported).toEqual([...CORE_PINNED].toSorted((a, b) => a.localeCompare(b)));
     });
 
     it('the OAuth flow family and UnauthorizedError match across module copies', async () => {

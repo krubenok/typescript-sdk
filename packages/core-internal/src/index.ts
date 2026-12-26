@@ -53,4 +53,5 @@ export { normalizeContentlessToolResult, TOOL_RESULT_FOREIGN_FAMILY_KEYS } from 
 // `type`, can make generated client/server root declarations advertise
 // runtime-shaped root exports that the package root does not provide.
 export * from './validators/fromJsonSchema';
+export * from './validators/typedResultTypes';
 export type { JsonSchemaType, JsonSchemaValidator, jsonSchemaValidator, JsonSchemaValidatorResult } from './validators/types';

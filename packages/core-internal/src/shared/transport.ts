@@ -115,6 +115,10 @@ export function unfollowedRedirect(url: string | URL, response: Response): strin
  * Options for sending a JSON-RPC message.
  */
 export type TransportSendOptions = {
+    /** Reject this specific request when its asynchronous response stream
+     * hits a local limit after send() has resolved. */
+    onResponseError?: (error: Error) => void;
+
     /**
      * If present, `relatedRequestId` is used to indicate to the transport which incoming request to associate this outgoing message with.
      */
@@ -203,6 +207,9 @@ export interface Transport {
      * leave it `undefined`.
      */
     readonly hasPerRequestStream?: boolean;
+
+    /** Fatal local error that closed the entire channel, if known. */
+    readonly closeReason?: Error | undefined;
 
     /**
      * Callback for when the connection is closed for any reason.

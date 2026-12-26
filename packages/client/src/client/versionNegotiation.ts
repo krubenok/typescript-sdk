@@ -14,6 +14,7 @@
 import type { ClientCapabilities, DiscoverResult, Implementation, JSONRPCRequest, Transport } from '@modelcontextprotocol/core-internal';
 import {
     codecForVersion,
+    FIRST_MODERN_PROTOCOL_VERSION,
     isJSONRPCErrorResponse,
     isJSONRPCResultResponse,
     isModernProtocolVersion,
@@ -474,7 +475,12 @@ export async function negotiateEra(
     const window = await ProbeWindow.open(deps.transport);
 
     const probe = async (): Promise<NegotiationResult> => {
-        let requestedVersion = clientModernVersions[0]!;
+        // Older HTTP transports reject unknown version headers before discovery. Probe at July
+        // when possible, then choose the preferred mutual version from the response.
+        let requestedVersion =
+            deps.transportKind === 'http' && clientModernVersions.includes(FIRST_MODERN_PROTOCOL_VERSION)
+                ? FIRST_MODERN_PROTOCOL_VERSION
+                : clientModernVersions[0]!;
         // The -32022 corrective continuation runs exactly once (even when the
         // mutual version equals the just-rejected one); the loop guard arms on
         // the second rejection.

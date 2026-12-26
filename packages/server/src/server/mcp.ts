@@ -36,10 +36,12 @@ import {
     instanceLogger,
     isInputRequiredResult,
     isModernProtocolVersion,
+    loadTypedResults,
     normalizeRawShapeSchema,
     promptArgumentsFromStandardSchema,
     ProtocolError,
     ProtocolErrorCode,
+    ResourceLimitError,
     ResourceNotFoundError,
     scanXMcpHeaderDeclarations,
     setInstanceLogger,
@@ -58,6 +60,8 @@ import type { ScopeChallengeHandler } from './scopeChallenge';
 import { supportsScopeChallengeResolver } from './scopeChallenge';
 import type { ServerOptions } from './server';
 import { Server } from './server';
+import type { TypedToolHandler, TypedToolOptions } from './typedResults';
+import { typedOutputSchemas, typedRevision, typedSchema } from './typedResults';
 
 // Counts array elements and object members in `value`, stopping once the running total passes `max`.
 function toolInputElementCount(value: unknown, max: number): number {
@@ -142,6 +146,7 @@ export class McpServer {
      */
     public readonly server: Server;
 
+    private readonly _typedResultLimits?: ServerOptions['typedResultLimits'];
     private readonly _maxToolInputElements: number | undefined;
 
     private _registeredResources: { [uri: string]: RegisteredResource } = {};
@@ -181,6 +186,7 @@ export class McpServer {
         setInstanceLogger(this, options?.logger);
         // Extensions are set up at the end of the constructor, where this McpServer exists to hand to them.
         this.server = new Server(serverInfo, options);
+        this._typedResultLimits = options?.typedResultLimits;
         this._maxToolInputElements = resolveMaxToolInputElements(options?.maxToolInputElements);
 
         // Per the MCP spec, a server that declares a primitive capability MUST respond to its
@@ -283,6 +289,10 @@ export class McpServer {
 
         this.server.assertCanSetRequestHandler('tools/list');
         this.server.assertCanSetRequestHandler('tools/call');
+        typedOutputSchemas.set(this.server, name => {
+            const tool = this._registeredTools[name];
+            return tool?.enabled ? tool.outputSchemaJson : undefined;
+        });
 
         this.server.registerCapabilities({
             tools: {
@@ -297,7 +307,11 @@ export class McpServer {
             'tools/list',
             (): ListToolsResult => ({
                 tools: Object.entries(this._registeredTools)
-                    .filter(([, tool]) => tool.enabled)
+                    .filter(
+                        ([, tool]) =>
+                            tool.enabled &&
+                            (this.server.getNegotiatedProtocolVersion() !== typedRevision || tool.outputSchemaJson !== undefined)
+                    )
                     .map(([name, tool]): Tool => {
                         const toolDefinition: Tool = {
                             name,
@@ -339,10 +353,14 @@ export class McpServer {
             }
 
             try {
+                if (this.server.getNegotiatedProtocolVersion() === typedRevision && tool.outputSchemaJson) {
+                    const { prepareResult } = await loadTypedResults();
+                    prepareResult(tool.outputSchemaJson, this._typedResultLimits);
+                }
                 const args = await this.validateToolInput(tool, request.params.arguments, request.params.name);
                 const result = await this.executeToolHandler(tool, args, ctx);
                 await this.validateToolOutput(tool, result, request.params.name);
-                if (isInputRequiredResult(result)) return result;
+                if (isInputRequiredResult(result) || this.server.getNegotiatedProtocolVersion() === typedRevision) return result;
                 const completed = withStructuredContentText(result);
                 // SEP-2106 result-side projection (the era-agnostic TextContent auto-append; the
                 // `{result:…}` wrap on the 2025 era) lives behind the wire codec's
@@ -354,6 +372,8 @@ export class McpServer {
                 if (error instanceof ProtocolError && error.code === ProtocolErrorCode.UrlElicitationRequired) {
                     throw error; // Return the error to the caller without wrapping in CallToolResult
                 }
+                if (error instanceof ResourceLimitError)
+                    throw new ProtocolError(ProtocolErrorCode.InternalError, 'Server resource limit exceeded');
                 // -32021 is defined from 2026-07-28; earlier revisions keep the tool error.
                 const version = this.server.getNegotiatedProtocolVersion();
                 if (
@@ -1097,6 +1117,71 @@ export class McpServer {
         this.sendToolListChanged();
 
         return registeredTool;
+    }
+
+    /**
+     * Register a raw JSON Schema tool with an optional per-call schema.
+     * Return {result} on success or throw a safe execution error. Use
+     * registerValueTool for a Standard Schema handler returning a plain value.
+     */
+    registerTypedTool(name: string, config: TypedToolOptions, handler: TypedToolHandler): RegisteredTool {
+        const { inputSchema, outputSchema, legacyContent, ...options } = config;
+        if (inputSchema.type !== 'object') throw new TypeError('Expected object inputSchema');
+        if (!outputSchema || typeof outputSchema !== 'object' || Array.isArray(outputSchema))
+            throw new TypeError('Expected object outputSchema');
+        return this.registerTool(
+            name,
+            {
+                ...options,
+                inputSchema: typedSchema<Record<string, unknown>>(inputSchema, 'input', this._typedResultLimits),
+                outputSchema: typedSchema(outputSchema, 'output', this._typedResultLimits)
+            },
+            async (args, ctx) => {
+                const reply = await handler(args, ctx);
+                if (isInputRequiredResult(reply)) return reply;
+                const { result, resultSchema, _meta } = reply;
+                const typed = this.server.getNegotiatedProtocolVersion() === typedRevision;
+                return {
+                    ...(_meta === undefined ? {} : { _meta }),
+                    structuredContent: result,
+                    ...(typed && resultSchema !== undefined ? { resultSchema } : {}),
+                    content: typed
+                        ? []
+                        : (legacyContent?.(result) ?? [
+                              { type: 'text' as const, text: typeof result === 'string' ? result : JSON.stringify(result) }
+                          ])
+                };
+            }
+        );
+    }
+
+    /**
+     * Register one JSON value handler for typed and earlier peers. Earlier peers
+     * receive structuredContent plus a text fallback, customizable as content blocks.
+     */
+    registerValueTool<Output extends StandardSchemaWithJSON, Input extends StandardSchemaWithJSON | undefined = undefined>(
+        name: string,
+        config: {
+            title?: string;
+            description?: string;
+            inputSchema?: Input;
+            outputSchema: Output;
+            annotations?: ToolAnnotations;
+            icons?: Icon[];
+            _meta?: Record<string, unknown>;
+            legacyContent?: (value: ToolStructuredContent<Output>) => CallToolResult['content'];
+        },
+        handler: (...args: Parameters<ToolCallback<Input>>) => ToolStructuredContent<Output> | Promise<ToolStructuredContent<Output>>
+    ): RegisteredTool {
+        const callback = async (...args: Parameters<ToolCallback<Input>>): Promise<CallToolResult> => {
+            const value = await handler(...args);
+            if (this.server.getNegotiatedProtocolVersion() === typedRevision) return { content: [], structuredContent: value };
+            const content = config.legacyContent?.(value) ?? [
+                { type: 'text' as const, text: typeof value === 'string' ? value : JSON.stringify(value) }
+            ];
+            return { content, structuredContent: value };
+        };
+        return this.registerTool(name, config, callback as ToolCallback<Input>);
     }
 
     /**

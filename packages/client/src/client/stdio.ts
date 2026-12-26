@@ -4,7 +4,7 @@ import type { Stream } from 'node:stream';
 import { PassThrough } from 'node:stream';
 
 import type { JSONRPCMessage, Transport } from '@modelcontextprotocol/core-internal';
-import { ReadBuffer, SdkError, SdkErrorCode, serializeMessage } from '@modelcontextprotocol/core-internal';
+import { ReadBuffer, ResourceLimitError, SdkError, SdkErrorCode, serializeMessage } from '@modelcontextprotocol/core-internal';
 import spawn from 'cross-spawn';
 
 export type StdioServerParameters = {
@@ -122,6 +122,11 @@ function withDefaultEnvironment(env: Record<string, string>): Record<string, str
 export class StdioClientTransport implements Transport {
     private _process?: ChildProcess;
     private _readBuffer: ReadBuffer;
+    private _closeReason?: ResourceLimitError;
+    get closeReason(): Error | undefined {
+        return this._closeReason;
+    }
+
     private _serverParams: StdioServerParameters;
     private _stderrStream: PassThrough | null = null;
 
@@ -130,6 +135,8 @@ export class StdioClientTransport implements Transport {
     onmessage?: (message: JSONRPCMessage) => void;
 
     constructor(server: StdioServerParameters) {
+        if (server.maxBufferSize !== undefined && (!Number.isSafeInteger(server.maxBufferSize) || server.maxBufferSize < 0))
+            throw new RangeError('maxBufferSize must be a non-negative safe integer');
         this._serverParams = server;
         this._readBuffer = new ReadBuffer({ maxBufferSize: server.maxBufferSize });
         if (server.stderr === 'pipe' || server.stderr === 'overlapped') {
@@ -147,6 +154,7 @@ export class StdioClientTransport implements Transport {
             );
         }
 
+        this._closeReason = undefined;
         return new Promise((resolve, reject) => {
             this._process = spawn(this._serverParams.command, this._serverParams.args ?? [], {
                 // merge default env with server env because mcp server needs some env vars
@@ -180,8 +188,14 @@ export class StdioClientTransport implements Transport {
                     this._readBuffer.append(chunk);
                     this.processReadBuffer();
                 } catch (error) {
-                    this.onerror?.(error as Error);
-                    this.close().catch(() => {});
+                    // There is no complete frame from which to recover a request ID.
+                    // Keep the local error for every call that loses this channel.
+                    if (error instanceof ResourceLimitError) this._closeReason = error;
+                    try {
+                        this.onerror?.(error as Error);
+                    } finally {
+                        this.close().catch(() => {});
+                    }
                 }
             });
 
