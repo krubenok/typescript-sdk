@@ -4,8 +4,8 @@ import { z } from 'zod/v4';
 
 import { createMcpHandler, McpServer } from '../../src';
 
-const draft = 'draft-sep-3676';
-const released = '2026-07-28';
+const march = '2027-03-30';
+const july = '2026-07-28';
 const legacy = '2025-11-25';
 
 it('checks value handlers against both the accepted input and the advertised output type', () => {
@@ -17,7 +17,7 @@ it('checks value handlers against both the accepted input and the advertised out
     server.registerValueTool('transform', { outputSchema: z.string().transform(Number) }, () => 42);
 });
 
-function setup(enabled = true) {
+function setup(modernVersions?: string[]) {
     const calls = vi.fn();
     const format = vi.fn((rows: number[]) => [{ type: 'text' as const, text: rows.join(', ') }]);
     const endpoint = createMcpHandler(
@@ -46,7 +46,7 @@ function setup(enabled = true) {
             server.registerTool('text', {}, () => ({ content: [{ type: 'text', text: 'hello' }] }));
             return server;
         },
-        { experimentalTypedResults: enabled }
+        { modernVersions }
     );
     async function rpc(version: string, method = 'tools/call', name = 'rows', id = 0, header = version) {
         const modern = version !== legacy;
@@ -103,20 +103,35 @@ function setup(enabled = true) {
     return { rpc, calls, format, endpoint };
 }
 
+it('rejects empty, legacy and unknown modern version lists before serving', () => {
+    for (const versions of [[], [legacy], [march, '2099-01-01']]) {
+        expect(() => setup(versions)).toThrow('modernVersions');
+    }
+});
+
+it('uses the same version snapshot for discovery and unsupported version errors', async ({ onTestFinished }) => {
+    const versions = [march, march];
+    const { rpc, endpoint } = setup(versions);
+    onTestFinished(() => endpoint.close());
+    versions.push(july);
+    expect((await rpc(march, 'server/discover')).result.supportedVersions).toEqual([march]);
+    expect((await rpc(july)).error).toMatchObject({ code: -32_022, data: { supported: [march] } });
+});
+
 it('negotiates discovery and projects one value per request across all three revisions', async ({ onTestFinished }) => {
-    const { rpc, calls, format, endpoint } = setup();
+    const { rpc, calls, format, endpoint } = setup([march, july]);
     onTestFinished(() => endpoint.close());
     const initialized = await rpc(legacy, 'initialize');
     expect(initialized.result.protocolVersion).toBe(legacy);
-    const discovery = await rpc(released, 'server/discover');
-    expect(discovery.result.supportedVersions).toEqual([released, draft]);
-    const [old, current, typed] = await Promise.all([rpc(legacy, 'tools/list'), rpc(released, 'tools/list'), rpc(draft, 'tools/list')]);
+    const discovery = await rpc(july, 'server/discover');
+    expect(discovery.result.supportedVersions).toEqual([march, july]);
+    const [old, current, typed] = await Promise.all([rpc(legacy, 'tools/list'), rpc(july, 'tools/list'), rpc(march, 'tools/list')]);
     expect(old.result.tools[0]?.outputSchema).toMatchObject({ type: 'object', properties: { result: { type: 'array' } } });
     expect(current.result.tools[0]?.outputSchema.type).toBe('array');
     expect(typed.result.tools[0]?.outputSchema.type).toBe('array');
     expect(typed.result.tools.map(t => t.name)).not.toContain('text');
     expect(current.result.tools.map(t => t.name)).toContain('text');
-    const [a, b, c] = await Promise.all([rpc(legacy), rpc(released), rpc(draft)]);
+    const [a, b, c] = await Promise.all([rpc(legacy), rpc(july), rpc(march)]);
     expect(a.result).toMatchObject({ structuredContent: { result: [0, 1] }, content: [{ type: 'text', text: '0, 1' }] });
     expect(b.result).toMatchObject({ structuredContent: [0, 1], content: [{ type: 'text', text: '0, 1' }] });
     for (const reply of [a, b]) {
@@ -131,23 +146,23 @@ it('negotiates discovery and projects one value per request across all three rev
 });
 
 it('honors existing output and metadata, raw strings and null', async ({ onTestFinished }) => {
-    const { rpc, endpoint } = setup();
+    const { rpc, endpoint } = setup([march, july]);
     onTestFinished(() => endpoint.close());
     const original = await rpc(legacy, 'tools/call', 'existing');
     expect(original.result).toMatchObject({
         content: [{ text: 'saved' }],
         structuredContent: { ok: false }
     });
-    const upgraded = await rpc(draft, 'tools/call', 'existing');
+    const upgraded = await rpc(march, 'tools/call', 'existing');
     const typed = upgraded.result;
     expect(typed).toMatchObject({ result: { ok: false }, _meta: { ui: 'private' } });
     expect(typed).not.toHaveProperty('content');
     expect(typed).not.toHaveProperty('structuredContent');
-    const log = await rpc(released, 'tools/call', 'log');
+    const log = await rpc(july, 'tools/call', 'log');
     expect(log.result).toMatchObject({ content: [{ text: 'a\nb' }], structuredContent: 'a\nb' });
-    const typedLog = await rpc(draft, 'tools/call', 'log');
+    const typedLog = await rpc(march, 'tools/call', 'log');
     expect(typedLog.result.result).toBe('a\nb');
-    const typedEmpty = await rpc(draft, 'tools/call', 'empty');
+    const typedEmpty = await rpc(march, 'tools/call', 'empty');
     expect(typedEmpty.result.result).toBeNull();
     const legacyEmpty = await rpc(legacy, 'tools/call', 'empty');
     expect(legacyEmpty.result).toMatchObject({
@@ -157,28 +172,28 @@ it('honors existing output and metadata, raw strings and null', async ({ onTestF
 });
 
 it('rejects unknown, mixed and unconfigured versions before executing a tool', async ({ onTestFinished }) => {
-    const { rpc, endpoint, calls } = setup();
-    const disabled = setup(false);
+    const { rpc, endpoint, calls } = setup([march, july]);
+    const disabled = setup();
     onTestFinished(async () => {
         await endpoint.close();
         await disabled.endpoint.close();
     });
-    const off = await disabled.rpc(draft);
+    const off = await disabled.rpc(march);
     expect(off.error?.code).toBe(-32_022);
     const unknown = await rpc('2099-01-01');
     expect(unknown.error?.code).toBe(-32_022);
-    const mismatch = await rpc(draft, 'tools/call', 'rows', 0, released);
+    const mismatch = await rpc(march, 'tools/call', 'rows', 0, july);
     expect(mismatch.error).toBeDefined();
-    const untyped = await rpc(draft, 'tools/call', 'text');
+    const untyped = await rpc(march, 'tools/call', 'text');
     expect(untyped.error?.code).toBe(-32_602);
     expect(calls).not.toHaveBeenCalled();
     expect(disabled.calls).not.toHaveBeenCalled();
 });
 
 it('uses the negotiated error shape without replaying the invocation', async ({ onTestFinished }) => {
-    const { rpc, endpoint, calls } = setup();
+    const { rpc, endpoint, calls } = setup([march, july]);
     onTestFinished(() => endpoint.close());
-    const failure = await rpc(draft, 'tools/call', 'rows', -1);
+    const failure = await rpc(march, 'tools/call', 'rows', -1);
     const typed = failure.result;
     expect(typed).toMatchObject({ isError: true, result: 'Invalid id', resultSchema: { type: 'string' } });
     expect(typed).not.toHaveProperty('content');

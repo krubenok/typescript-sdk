@@ -1,9 +1,9 @@
 import { Client, StreamableHTTPClientTransport, ToolError } from '@modelcontextprotocol/client';
 
-const client = new Client({ name: 'typed-client', version: '1' }, { experimentalTypedResults: true });
+const client = new Client({ name: 'typed-client', version: '1' }, { versionNegotiation: { mode: 'auto' } });
 try {
     await client.connect(new StreamableHTTPClientTransport(new URL(process.argv[2]!)));
-    if (client.getNegotiatedProtocolVersion() !== 'draft-sep-3676') throw new Error('Typed results were not negotiated');
+    if (client.getNegotiatedProtocolVersion() !== '2027-03-30') throw new Error('Typed results were not negotiated');
     const outcomes: Record<string, unknown> = {};
     const { tools } = await client.listTools();
     for (const { name } of tools) {

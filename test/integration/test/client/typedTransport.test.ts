@@ -1,5 +1,6 @@
 import path from 'node:path';
 
+import type { ClientOptions } from '@modelcontextprotocol/client';
 import { Client, ResourceLimitError, StreamableHTTPClientTransport, ToolError } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { createMcpHandler } from '@modelcontextprotocol/server';
@@ -11,10 +12,83 @@ const nativeImage = { type: 'image', mimeType: 'image/png', data: 'YQ==' };
 const lookup = { name: 'typed_lookup' };
 const log = { name: 'typed_log' };
 
+it.each([
+    { versions: ['2026-07-28', '2027-03-30'], probes: ['2026-07-28'] },
+    { versions: ['2027-03-30'], probes: ['2026-07-28', '2027-03-30'] }
+])('uses discovery to select March before invoking a tool on $versions', async ({ versions, probes }) => {
+    const endpoint = createMcpHandler(() => typedTools(), { modernVersions: versions });
+    const client = new Client({ name: 'versions', version: '1' }, { versionNegotiation: { mode: 'auto' } });
+    onTestFinished(async () => {
+        await client.close();
+        await endpoint.close();
+    });
+    const sent: (string | null)[][] = [];
+    await client.connect(
+        new StreamableHTTPClientTransport(new URL('http://localhost/mcp'), {
+            fetch: (url, init) => {
+                const request = new Request(url, init);
+                sent.push([request.headers.get('Mcp-Method'), request.headers.get('MCP-Protocol-Version')]);
+                return endpoint.fetch(request);
+            }
+        })
+    );
+    await expect(client.callToolValue(lookup)).resolves.toBe(0);
+    expect(sent).toEqual([
+        ...probes.map(revision => ['server/discover', revision]),
+        ['tools/list', '2027-03-30'],
+        ['tools/call', '2027-03-30']
+    ]);
+});
+
+it.each<[string, ClientOptions]>([
+    ['2027-03-30', { versionNegotiation: { mode: { pin: '2027-03-30' } } }],
+    ['2026-07-28', { versionNegotiation: { mode: { pin: '2026-07-28' } } }],
+    ['2026-07-28', { versionNegotiation: { mode: 'auto' }, supportedProtocolVersions: ['2026-07-28'] }],
+    ['2025-11-25', {}]
+])('respects client version policy for %s independently of validation limits', async (revision, options) => {
+    const endpoint = createMcpHandler(() => typedTools(), { modernVersions: ['2027-03-30', '2026-07-28'] });
+    const client = new Client({ name: 'versions', version: '1' }, { ...options, typedResultLimits: { maxDepth: 48 } });
+    onTestFinished(async () => {
+        await client.close();
+        await endpoint.close();
+    });
+    await client.connect(
+        new StreamableHTTPClientTransport(new URL('http://localhost/mcp'), {
+            fetch: (url, init) => endpoint.fetch(new Request(url, init))
+        })
+    );
+    expect(client.getNegotiatedProtocolVersion()).toBe(revision);
+    if (revision === '2027-03-30') {
+        await expect(client.callToolTyped(lookup)).resolves.toMatchObject({ result: 0 });
+    } else {
+        await expect(client.callToolTyped(lookup)).rejects.toThrow('not negotiated');
+        await expect(client.callToolValue(lookup)).resolves.toEqual(revision === '2025-11-25' ? { result: 0 } : 0);
+    }
+});
+
+it('rejects an unavailable March pin during discovery without retrying at July', async () => {
+    const endpoint = createMcpHandler(() => typedTools());
+    const client = new Client({ name: 'pinned', version: '1' }, { versionNegotiation: { mode: { pin: '2027-03-30' } } });
+    onTestFinished(async () => {
+        await client.close();
+        await endpoint.close();
+    });
+    const methods: (string | null)[] = [];
+    const transport = new StreamableHTTPClientTransport(new URL('http://localhost/mcp'), {
+        fetch: (url, init) => {
+            const request = new Request(url, init);
+            methods.push(request.headers.get('Mcp-Method'));
+            return endpoint.fetch(request);
+        }
+    });
+    await expect(client.connect(transport)).rejects.toMatchObject({ code: -32_022, data: { supported: ['2026-07-28'] } });
+    expect(methods).toEqual(['server/discover']);
+});
+
 it.each([true, false])(
-    'negotiates the public client and server over real stdio (draft enabled = %s)',
+    'negotiates the public client and server over real stdio (server offers March = %s)',
     async enabled => {
-        const client = new Client({ name: 'stdio', version: '1' }, { experimentalTypedResults: true });
+        const client = new Client({ name: 'stdio', version: '1' }, { versionNegotiation: { mode: 'auto' } });
         onTestFinished(() => client.close());
         await client.connect(
             new StdioClientTransport({
@@ -23,7 +97,7 @@ it.each([true, false])(
                 cwd: path.resolve(__dirname, '../__fixtures__')
             })
         );
-        expect(client.getNegotiatedProtocolVersion()).toBe(enabled ? 'draft-sep-3676' : '2026-07-28');
+        expect(client.getNegotiatedProtocolVersion()).toBe(enabled ? '2027-03-30' : '2026-07-28');
         await expect(client.callToolValue(log)).resolves.toBe('Build failed.\nMissing file: main.ts');
         await expect(client.callToolValue(lookup)).resolves.toBe(0);
         await expect(client.callToolValue({ ...lookup, arguments: { fail: true } })).rejects.toBeInstanceOf(ToolError);
@@ -39,7 +113,7 @@ it.each([true, false])(
 );
 
 it('propagates an exceeded stdio buffer budget to the pending tool call', async () => {
-    const client = new Client({ name: 'stdio', version: '1' }, { experimentalTypedResults: true });
+    const client = new Client({ name: 'stdio', version: '1' }, { versionNegotiation: { mode: 'auto' } });
     onTestFinished(() => client.close());
     await client.connect(
         new StdioClientTransport({
@@ -58,8 +132,11 @@ it('propagates an exceeded stdio buffer budget to the pending tool call', async 
 }, 30_000);
 
 async function connect(serverLimit?: number, clientLimit?: number) {
-    const endpoint = createMcpHandler(() => typedTools(serverLimit), { experimentalTypedResults: true });
-    const client = new Client({ name: 'http', version: '1' }, { experimentalTypedResults: { maxResultNodes: clientLimit } });
+    const endpoint = createMcpHandler(() => typedTools(serverLimit), { modernVersions: ['2027-03-30', '2026-07-28'] });
+    const client = new Client(
+        { name: 'http', version: '1' },
+        { versionNegotiation: { mode: 'auto' }, typedResultLimits: { maxResultNodes: clientLimit } }
+    );
     onTestFinished(async () => {
         await client.close();
         await endpoint.close();
@@ -106,8 +183,8 @@ it('distinguishes server and local resource limits', async () => {
     await expect(local.callToolValue(lookup)).rejects.toBeInstanceOf(ResourceLimitError);
 });
 it.each(['application/json', 'text/event-stream'])('rejects oversized %s promptly without retries or truncation', async type => {
-    const endpoint = createMcpHandler(() => typedTools(), { experimentalTypedResults: true });
-    const client = new Client({ name: 'http', version: '1' }, { experimentalTypedResults: true });
+    const endpoint = createMcpHandler(() => typedTools(), { modernVersions: ['2027-03-30', '2026-07-28'] });
+    const client = new Client({ name: 'http', version: '1' }, { versionNegotiation: { mode: 'auto' } });
     onTestFinished(async () => {
         await client.close();
         await endpoint.close();
@@ -161,7 +238,7 @@ it('rejects an in-band revision switch once stdio is pinned to a tool operation'
         });
         return reply;
     };
-    await expect(request(1, 'draft-sep-3676')).resolves.toMatchObject({ result: { result: null } });
+    await expect(request(1, '2027-03-30')).resolves.toMatchObject({ result: { result: null } });
     await expect(request(2, '2026-07-28')).resolves.toMatchObject({ error: { code: -32_022 } });
-    await expect(request(3, 'draft-sep-3676')).resolves.toMatchObject({ result: { result: null } });
+    await expect(request(3, '2027-03-30')).resolves.toMatchObject({ result: { result: null } });
 }, 20_000);

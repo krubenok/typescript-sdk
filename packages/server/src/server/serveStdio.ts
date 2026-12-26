@@ -70,7 +70,6 @@ import {
     ProtocolErrorCode,
     requestMetaOf,
     setNegotiatedProtocolVersion,
-    SUPPORTED_MODERN_PROTOCOL_VERSIONS,
     TYPED_TOOL_REVISION,
     UnsupportedProtocolVersionError,
     validateEnvelopeMeta
@@ -80,13 +79,18 @@ import type { McpServerFactory } from './createMcpHandler';
 import { DEFAULT_MAX_SUBSCRIPTIONS, StdioListenRouter } from './listenRouter';
 import { McpServer } from './mcp';
 import type { Server } from './server';
-import { installModernOnlyHandlers, serverIdentityOf } from './server';
+import { installModernOnlyHandlers, resolveModernVersions, serverIdentityOf } from './server';
 import { StdioServerTransport } from './stdio';
 
 /** Options for {@linkcode serveStdio}. */
 export interface ServeStdioOptions {
-    /** Also serve draft-sep-3676. Requires McpServer. @experimental */
-    experimentalTypedResults?: boolean;
+    /**
+     * Modern revisions to serve and advertise in server/discover. The legacy option
+     * controls 2025-era traffic separately. Review tool outputs before adding
+     * 2027-03-30, which requires an McpServer and a schema for every listed tool.
+     * @default ['2026-07-28']
+     */
+    modernVersions?: readonly string[];
 
     /**
      * How a 2025-era opening (an `initialize` request, or any claim-less
@@ -379,9 +383,7 @@ type EntryState =
  * ```
  */
 export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions = {}): StdioServerHandle {
-    const versions = options.experimentalTypedResults
-        ? [...SUPPORTED_MODERN_PROTOCOL_VERSIONS, TYPED_TOOL_REVISION]
-        : SUPPORTED_MODERN_PROTOCOL_VERSIONS;
+    const versions = resolveModernVersions(options.modernVersions);
     const legacyMode = options.legacy ?? 'serve';
     const wire = options.transport ?? new StdioServerTransport();
 
@@ -519,9 +521,9 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
 
     const connectInstance = async (era: 'legacy' | 'modern', revision?: string): Promise<ConnectedInstance> => {
         const product = await factory({ era });
-        if (options.experimentalTypedResults && !(product instanceof McpServer)) {
+        if (era === 'modern' && versions.includes(TYPED_TOOL_REVISION) && !(product instanceof McpServer)) {
             await product.close();
-            throw new Error('experimentalTypedResults requires an McpServer factory');
+            throw new Error(`Serving ${TYPED_TOOL_REVISION} requires an McpServer factory`);
         }
         const server = product instanceof McpServer ? product.server : product;
         // The binding below reads the instance, so async extension setups must have finished.

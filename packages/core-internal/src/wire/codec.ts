@@ -18,9 +18,8 @@
  * out as "the negotiated wire ERA determines them". All five legacy protocol
  * versions (2024-10-07 … 2025-11-25) share one wire vocabulary and map to the
  * single 2025-era codec — exactly how the single schema set already served
- * all five — and '2026-07-28' maps to the 2026-era codec. A new codec exists
- * only when wire vocabulary actually diverges; intra-era vocabulary is NOT
- * keyed by exact version.
+ * all five. Modern revisions share the 2026-era codec, with a revision-
+ * specific override where wire vocabulary diverges (typed tool results).
  *
  * Deletions are physical: registry membership is the deletion story. The
  * 2026-era registry has no `tasks/*`, `initialize`, `ping`, `logging/setLevel`,
@@ -63,8 +62,9 @@ import type {
 } from '../types/types';
 import { buildSchemas2025 } from './rev2025-11-25/buildSchemas';
 import { rev2025Codec } from './rev2025-11-25/codec';
-import { rev2026Codec, typedToolCodec } from './rev2026-07-28/codec';
+import { rev2026Codec } from './rev2026-07-28/codec';
 import { rev2026RequestMethods } from './rev2026-07-28/registry';
+import { rev2027Codec } from './rev2027-03-30/codec';
 
 /** Wire eras with distinct vocabulary. */
 export type WireEra = '2025-11-25' | '2026-07-28';
@@ -298,16 +298,11 @@ export interface WireCodec {
 }
 
 /**
- * Era resolution, many-to-one (Q1-SD1): every modern-era revision
- * (`>= 2026-07-28`) → the 2026-era codec; every legacy revision (the five
- * `SUPPORTED_PROTOCOL_VERSIONS`) and `undefined`/unknown → the 2025-era
- * codec (the DV-13 default posture — hand-constructed instances and
- * unclassified traffic are legacy-era). This is the same era predicate the
- * rest of the SDK uses ({@link isModernProtocolVersion}); a pinned modern
- * revision other than the literal '2026-07-28' must still resolve modern.
+ * March changes tool results within the modern era. Other modern revisions
+ * use the July codec, and legacy or unclassified traffic uses the 2025 codec.
  */
 export function codecForVersion(version: string | undefined): WireCodec {
-    if (version === TYPED_TOOL_REVISION) return typedToolCodec;
+    if (version === TYPED_TOOL_REVISION) return rev2027Codec;
     return version !== undefined && isModernProtocolVersion(version) ? rev2026Codec : rev2025Codec;
 }
 

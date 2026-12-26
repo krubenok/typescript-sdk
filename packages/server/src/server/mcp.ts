@@ -1123,7 +1123,6 @@ export class McpServer {
      * Register a raw JSON Schema tool with an optional per-call schema.
      * Return {result} on success or throw a safe execution error. Use
      * registerValueTool for a Standard Schema handler returning a plain value.
-     * @experimental
      */
     registerTypedTool(name: string, config: TypedToolOptions, handler: TypedToolHandler): RegisteredTool {
         const { inputSchema, outputSchema, legacyContent, ...options } = config;
@@ -1159,7 +1158,6 @@ export class McpServer {
     /**
      * Register one JSON value handler for typed and earlier peers. Earlier peers
      * receive structuredContent plus a text fallback, customizable as content blocks.
-     * @experimental
      */
     registerValueTool<Output extends StandardSchemaWithJSON, Input extends StandardSchemaWithJSON | undefined = undefined>(
         name: string,

@@ -1543,7 +1543,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
             const current = this._resolveOutboundCodec(method);
             this._assertOutboundRequestInEra(current, method);
             if (!this._transport) throw new Error('Not connected');
-            // A draft call pins its tool's definition before middleware runs.
+            // A typed call pins its tool's definition before middleware runs.
             // A different tool or peer needs a new discovery before any side effect.
             if (
                 method === 'tools/call' &&

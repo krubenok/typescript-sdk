@@ -56,7 +56,7 @@ import {
     SdkError,
     SdkErrorCode,
     setNegotiatedProtocolVersion,
-    SUPPORTED_MODERN_PROTOCOL_VERSIONS,
+    TYPED_TOOL_REVISION,
     UnsupportedProtocolVersionError,
     validateMcpParamHeaders,
     validateStandardRequestHeaders
@@ -70,13 +70,12 @@ import type { PerRequestResponseMode } from './perRequestTransport';
 import { DEFAULT_MAX_REQUEST_BODY_SIZE, readRequestBody, requestBodyTooLargeMessage, resolveMaxRequestBodySize } from './requestBody';
 import { createScopeChallengeResponse, findScopeChallenge, scopeChallengeResourceMetadataUrl } from './scopeChallenge';
 import type { Server } from './server';
-import { installModernOnlyHandlers, seedClientIdentityFromEnvelope, serverIdentityOf } from './server';
+import { installModernOnlyHandlers, resolveModernVersions, seedClientIdentityFromEnvelope, serverIdentityOf } from './server';
 import type { ServerEventBus, ServerNotifier } from './serverEventBus';
 import { createServerNotifier, InMemoryServerEventBus } from './serverEventBus';
 import { DEFAULT_SSE_KEEP_ALIVE_MS } from './sseKeepAlive';
 import { WebStandardStreamableHTTPServerTransport } from './streamableHttp';
 import { isStreamingMethod } from './streamingMethods';
-import { typedRevision } from './typedResults';
 
 /* ------------------------------------------------------------------------ *
  * Factory and handler types
@@ -150,12 +149,12 @@ export type LegacyHttpHandler = (request: Request, options?: McpHandlerRequestOp
 /** Options for {@linkcode createMcpHandler}. */
 export interface CreateMcpHandlerOptions {
     /**
-     * Advertise draft-sep-3676 alongside released revisions. Requires McpServer.
-     * Only tools with outputSchema are available on this draft. Review their
-     * structuredContent for private data before enabling this endpoint option.
-     * @experimental
+     * Modern revisions to serve and advertise in server/discover. The legacy option
+     * controls 2025-era traffic separately. Review tool outputs before adding
+     * 2027-03-30, which requires an McpServer and a schema for every listed tool.
+     * @default ['2026-07-28']
      */
-    experimentalTypedResults?: boolean;
+    modernVersions?: readonly string[];
 
     /**
      * How 2025-era (non-envelope) traffic is served:
@@ -709,9 +708,7 @@ export async function isLegacyRequest(request: Request, parsedBody?: unknown, op
  */
 export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHandlerOptions = {}): McpHttpHandler {
     const { legacy, onerror, responseMode } = options;
-    const versions = options.experimentalTypedResults
-        ? [...SUPPORTED_MODERN_PROTOCOL_VERSIONS, typedRevision]
-        : SUPPORTED_MODERN_PROTOCOL_VERSIONS;
+    const versions = resolveModernVersions(options.modernVersions);
     const logger = guardLogger(options.logger);
     const maxRequestBodySize = resolveMaxRequestBodySize(options.maxRequestBodySize);
 
@@ -829,9 +826,9 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
             ...(authInfo !== undefined && { authInfo }),
             requestInfo: request
         });
-        if (options.experimentalTypedResults && !(product instanceof McpServer)) {
+        if (versions.includes(TYPED_TOOL_REVISION) && !(product instanceof McpServer)) {
             void product.close().catch(reportError);
-            throw new Error('experimentalTypedResults requires an McpServer factory');
+            throw new Error(`Serving ${TYPED_TOOL_REVISION} requires an McpServer factory`);
         }
         const server = product instanceof McpServer ? product.server : product;
         // The checks below read the instance, so async extension setups must have finished.

@@ -119,7 +119,7 @@ function registry(context: 'input' | 'result', maximum: number) {
     };
 }
 
-/** Strip MCP metadata for program delivery. The opt-in raw method retains it. */
+/** Strip MCP metadata for program delivery. The host envelope retains it. */
 export function deliver(value: unknown, attachments?: ContentBlock[]): unknown {
     if (Array.isArray(value)) {
         let copy: unknown[] | undefined;

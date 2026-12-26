@@ -206,8 +206,8 @@ export function getSupportedElicitationModes(capabilities: ClientCapabilities['e
 }
 
 export type ClientOptions = ProtocolOptions & {
-    /** Opt into draft-sep-3676 discovery, with released revisions as fallbacks. @experimental */
-    experimentalTypedResults?: boolean | ValidationLimits;
+    /** Local validation budgets for typed results. These do not change version negotiation. */
+    typedResultLimits?: ValidationLimits;
 
     /**
      * Extensions to set up at construction, in order. Each is advertised under
@@ -754,15 +754,7 @@ export class Client extends Protocol<ClientContext> {
         this._enforceStrictCapabilities = options?.enforceStrictCapabilities ?? false;
         this._versionNegotiation = options?.versionNegotiation;
         this._supportedProtocolVersionsOption = options?.supportedProtocolVersions;
-        if (options?.experimentalTypedResults) {
-            this._typedLimits = options.experimentalTypedResults === true ? {} : { ...options.experimentalTypedResults };
-            this._versionNegotiation = { mode: 'auto', ...options.versionNegotiation };
-            const versions = options.supportedProtocolVersions ?? [
-                ...SUPPORTED_MODERN_PROTOCOL_VERSIONS,
-                ...this._supportedProtocolVersions
-            ];
-            this._supportedProtocolVersionsOption = [TYPED_TOOL_REVISION, ...versions.filter(v => v !== TYPED_TOOL_REVISION)];
-        }
+        this._typedLimits = options?.typedResultLimits;
         // Multi-round-trip auto-fulfilment driver (2026-07-28): on by default,
         // configurable via ClientOptions.inputRequired.
         this._inputRequiredDriverConfig = resolveInputRequiredDriverConfig(options?.inputRequired);
@@ -2649,7 +2641,6 @@ export class Client extends Protocol<ClientContext> {
      * Return the validated program value without tool metadata. Earlier peers
      * retain their structured value (including any 2025 object wrapper), or
      * a single text string or the content blocks when no structured value exists.
-     * @experimental
      */
     async callToolValue(params: CallToolRequest['params'], options?: CallToolRequestOptions): Promise<unknown> {
         if (this._negotiatedProtocolVersion === TYPED_TOOL_REVISION) {
@@ -2677,7 +2668,6 @@ export class Client extends Protocol<ClientContext> {
      * For hosts that need the runtime schema to render a native program value.
      * Only expose result to the program. This method requires SEP-3676 and
      * throws ToolError on execution failures, like callToolValue.
-     * @experimental
      */
     async callToolValueWithSchema(
         params: CallToolRequest['params'],
@@ -2689,7 +2679,7 @@ export class Client extends Protocol<ClientContext> {
         return { result: deliver(reply.result), resultSchema: reply.resultSchema };
     }
 
-    /** Return the validated SEP-3676 envelope including metadata. Requires draft negotiation. @experimental */
+    /** Return the validated envelope including host metadata. Requires a revision with typed tool results. */
     async callToolTyped(params: CallToolRequest['params'], options?: CallToolRequestOptions): Promise<TypedToolResult> {
         if (this._negotiatedProtocolVersion !== TYPED_TOOL_REVISION)
             throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'SEP-3676 was not negotiated');
@@ -2959,7 +2949,7 @@ export class Client extends Protocol<ClientContext> {
      * Returns an empty list if the server does not advertise tools capability
      * (or throws if {@linkcode ClientOptions.enforceStrictCapabilities} is enabled).
      *
-     * On the experimental SEP-3676 revision discovery bypasses the generic
+     * On revisions with typed tool results, discovery bypasses the generic
      * response store, including public entries from other revisions. Supply a
      * matching toolDefinition to reuse an already discovered definition.
      *
@@ -2975,7 +2965,7 @@ export class Client extends Protocol<ClientContext> {
      */
     async listTools(params?: ListToolsRequest['params'], options?: CacheableRequestOptions): Promise<ListToolsResult> {
         // The generic response store can share public entries across
-        // principals and revisions. Never import or publish a draft tool
+        // principals and revisions. Never import or publish a typed tool
         // through that store. The per-connection validator is keyed by
         // the complete definition, and the caller can pin a discovered tool.
         const typed = this._negotiatedProtocolVersion === TYPED_TOOL_REVISION;

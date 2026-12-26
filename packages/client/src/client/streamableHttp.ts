@@ -167,7 +167,7 @@ export type StreamableHTTPClientTransportOptions = {
     /**
      * Local response byte limit after HTTP decompression. Applies per JSON
      * response or per SSE event (including framing, with CRLF counted as LF).
-     * Defaults to 16 MiB for draft-sep-3676 and unlimited on earlier revisions.
+     * Defaults to 16 MiB for 2027-03-30 and unlimited on earlier revisions.
      * Exceeding this rejects the request with ResourceLimitError.
      */
     maxResponseBytes?: number;

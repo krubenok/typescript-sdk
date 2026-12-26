@@ -51,16 +51,15 @@ async function connect(
             });
             return server;
         },
-        { experimentalTypedResults: enabled }
+        { modernVersions: enabled ? ['2027-03-30', '2026-07-28'] : undefined }
     );
     const client = new Client(
         { name: 'test', version: '1' },
         {
-            experimentalTypedResults: true,
+            versionNegotiation: { mode: legacy ? 'legacy' : 'auto' },
             capabilities: { elicitation: { form: {} } },
             responseCacheStore,
-            cachePartition,
-            ...(legacy ? { versionNegotiation: { mode: 'legacy' as const } } : {})
+            cachePartition
         }
     );
     const transport = () =>
@@ -89,7 +88,7 @@ async function connect(
 it('negotiates typed HTTP, separates metadata, preserves callTool and never replays failures', async () => {
     const { client, calls, close } = await connect(true);
     onTestFinished(close);
-    expect(client.getNegotiatedProtocolVersion()).toBe('draft-sep-3676');
+    expect(client.getNegotiatedProtocolVersion()).toBe('2027-03-30');
     await expect(client.callToolValue({ name: 'rows' })).resolves.toEqual([1, 2]);
     await expect(client.callToolValue({ name: 'info' })).resolves.toBe(false);
     await expect(client.callToolTyped({ name: 'info' })).resolves.toMatchObject({
@@ -179,7 +178,7 @@ it('validates the wire result before middleware and checks its returned value to
     expect(calls).toHaveBeenCalledTimes(2);
 });
 
-it('rejects manual input mode before executing a draft call that requires a terminal value', async () => {
+it('rejects manual input mode before executing a typed call that requires a terminal value', async () => {
     const { client, calls, close } = await connect(true);
     onTestFinished(close);
     await expect(client.callToolValue({ name: 'rows' }, { allowInputRequired: true })).rejects.toThrow('allowInputRequired');
@@ -202,7 +201,7 @@ it.each([
     expect(calls).toHaveBeenCalledTimes(1);
 });
 
-it('rejects missing draft schemas before dispatch', async () => {
+it('rejects missing output schemas before dispatch', async () => {
     const { client, calls, close } = await connect(true, false, (method, reply) => {
         if (method === 'tools/list') reply.tools = [{ name: 'rows', inputSchema: { type: 'object' } }];
     });

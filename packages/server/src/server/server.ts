@@ -47,6 +47,7 @@ import {
     CLIENT_CAPABILITIES_META_KEY,
     codecForVersion,
     extensionStateOf,
+    FIRST_MODERN_PROTOCOL_VERSION,
     isInputRequiredResult,
     isModernProtocolVersion,
     LATEST_PROTOCOL_VERSION,
@@ -241,6 +242,15 @@ export function seedClientIdentityFromEnvelope(server: Server, identity: PerRequ
     writeClientIdentity(server, identity);
 }
 
+/** Snapshot the versions the entry routes before constructing a per-request server. */
+export function resolveModernVersions(versions: readonly string[] = [FIRST_MODERN_PROTOCOL_VERSION]): string[] {
+    const unique = [...new Set(versions)];
+    if (unique.length === 0 || unique.some(version => !SUPPORTED_MODERN_PROTOCOL_VERSIONS.includes(version))) {
+        throw new TypeError(`modernVersions must include one or more of: ${SUPPORTED_MODERN_PROTOCOL_VERSIONS.join(', ')}`);
+    }
+    return unique;
+}
+
 /**
  * Package-internal: installs the modern-only `server/discover` handler on an instance
  * the HTTP entry has marked as serving the 2026-07-28 era, and makes sure the modern
@@ -286,12 +296,8 @@ export class Server extends Protocol<ServerContext> {
             }
         };
         installDiscoverHandler = (server, servedModernVersions) => {
-            const missing = servedModernVersions.filter(version => !server._supportedProtocolVersions.includes(version));
-            if (missing.length > 0) {
-                // Never mutate the existing array in place: the default supported-versions
-                // list is a shared module constant.
-                server._supportedProtocolVersions = [...server._supportedProtocolVersions, ...missing];
-            }
+            // Discovery and -32022 must describe exactly the revisions the entry can route.
+            server._supportedProtocolVersions = [...legacyProtocolVersions(server._supportedProtocolVersions), ...servedModernVersions];
             server.setRequestHandler('server/discover', () => server._ondiscover());
         };
         readServerIdentity = server => server._serverInfo;
@@ -984,7 +990,7 @@ export class Server extends Protocol<ServerContext> {
     }
 
     /**
-     * Answers `server/discover` (protocol revision 2026-07-28). `supportedVersions`
+     * Answers `server/discover`. `supportedVersions`
      * lists only modern revisions (2025-era versions are negotiated via `initialize`);
      * the capabilities are advertised as-is, listChanged/subscribe bits included
      * (see {@linkcode discoverAdvertisedCapabilities}).

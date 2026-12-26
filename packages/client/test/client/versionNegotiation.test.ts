@@ -28,6 +28,7 @@ import type { StreamableHTTPClientTransportOptions } from '../../src/client/stre
 import type { StdioServerParameters } from '../../src/client/stdio';
 import { resolveVersionNegotiation } from '../../src/client/versionNegotiation';
 
+const MARCH = '2027-03-30';
 const MODERN = '2026-07-28';
 
 /* ------------------------------------------------------------------------- *
@@ -55,7 +56,7 @@ describe('option surface (Q5/Q12)', () => {
 
     test('auto resolves default-agnostically: explicit mode never consults the default', () => {
         const auto = resolveVersionNegotiation({ mode: 'auto' }, undefined);
-        expect(auto).toMatchObject({ kind: 'auto', modernVersions: [MODERN], fallbackAvailable: true });
+        expect(auto).toMatchObject({ kind: 'auto', modernVersions: [MARCH, MODERN], fallbackAvailable: true });
     });
 
     test('a consumer supportedProtocolVersions list drives the offer and the fallback availability', () => {
@@ -66,7 +67,7 @@ describe('option surface (Q5/Q12)', () => {
         expect(mixed).toMatchObject({ kind: 'auto', modernVersions: ['2027-01-01', MODERN], fallbackAvailable: true });
 
         const legacyOnly = resolveVersionNegotiation({ mode: 'auto' }, ['2025-11-25']);
-        expect(legacyOnly).toMatchObject({ kind: 'auto', modernVersions: [MODERN], fallbackAvailable: true });
+        expect(legacyOnly).toMatchObject({ kind: 'auto', modernVersions: [MARCH, MODERN], fallbackAvailable: true });
     });
 
     test('pin requires a modern revision', () => {
@@ -174,7 +175,7 @@ describe('auto mode against a modern server', () => {
         expect(probe.method).toBe('server/discover');
         expect(typeof probe.id).toBe('string');
         expect(String(probe.id)).toMatch(/^server-discover-probe-/);
-        // The probe carries the preferred version in its own _meta envelope.
+        // Use a July probe so older HTTP transports can answer discovery.
         const meta = (probe.params as { _meta?: Record<string, unknown> })._meta;
         expect(meta?.[PROTOCOL_VERSION_META_KEY]).toBe(MODERN);
 
